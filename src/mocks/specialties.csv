@@ -1,0 +1,7 @@
+code,name_fr,name_ar,default_reason,duration_minutes
+MG,Médecine Générale,الطب العام,CONSULTATION,20
+CARDIO,Cardiologie,أمراض القلب,CONSULTATION,20
+PED,Pédiatrie,طب الأطفال,CONTROLE,10
+DERM,Dermatologie,الأمراض الجلدية,CONSULTATION,20
+OPHTA,Ophtalmologie,طب العيون,CONTROLE,10
+ORTHO,Orthopédie,جراحة العظام,CONSULTATION,20
