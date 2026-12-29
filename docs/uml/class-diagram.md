@@ -235,14 +235,14 @@ classDiagram
     class Ticket {
         +uuid id PK
         +integer sequence
-        +varchar number_generated
+        +varchar number «générée»
         +uuid day_id FK
         +uuid patient_id FK
         +uuid doctor_id FK
         +uuid specialty_id FK
         +varchar reason_key
         +varchar status
-        +boolean is_emergency_generated
+        +boolean is_emergency «générée»
         +integer delay_minutes
         +timestamptz created_at
         +timestamptz called_at
