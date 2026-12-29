@@ -1,0 +1,78 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-[14px] leading-5 text-ink;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-teal-600 ring-offset-1;
+  }
+}
+
+@layer components {
+  .surface {
+    @apply rounded-card border border-line bg-white shadow-card;
+  }
+
+  .section-label {
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-subtle;
+  }
+
+  .data-label {
+    @apply text-xs text-ink-muted;
+  }
+
+  .data-value {
+    @apply text-sm font-medium text-navy-900;
+  }
+}
+
+/* Logical sidebar slide: hides toward the outside edge in both LTR and RTL. */
+.sidebar-panel {
+  transform: translateX(-100%);
+}
+[dir='rtl'] .sidebar-panel {
+  transform: translateX(100%);
+}
+.sidebar-panel[data-open='true'],
+[dir='rtl'] .sidebar-panel[data-open='true'] {
+  transform: translateX(0);
+}
+@media (min-width: 1024px) {
+  .sidebar-panel,
+  [dir='rtl'] .sidebar-panel {
+    transform: translateX(0);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #e9eef1 25%, #f3f6f8 50%, #e9eef1 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s linear infinite;
+}
+
+@media print {
+  body {
+    background: #fff;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
