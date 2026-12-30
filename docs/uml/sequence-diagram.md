@@ -75,6 +75,8 @@ sequenceDiagram
 | Aucune journée ouverte | `409 DAY_NOT_OPEN` | règle métier (déjà dans le mock) |
 | Le patient a déjà un ticket actif ce jour | `409 CONFLICT` | index unique partiel `uq_active_patient_ticket` |
 
+Les codes `DAY_NOT_OPEN` et `VALIDATION_ERROR` sont ceux du mock. Avec l'API réelle, le frontend ne voit que le statut HTTP et le texte `detail` : il déduit `CONFLICT` pour tout `409` et `VALIDATION_ERROR` pour `422`. Pour que l'interface affiche le message précis « journée non ouverte », le backend doit renvoyer `detail = "DAY_NOT_OPEN"` et le frontend doit reconnaître ce texte (voir `errors.js`).
+
 ## 3. Gestion de la concurrence
 
 - **Numérotation** : deux créations simultanées ne peuvent pas obtenir le même numéro, grâce à l'attribution de `sequence` sous verrou et à la contrainte `uq_ticket_day_sequence` sur `(day_id, sequence)`.

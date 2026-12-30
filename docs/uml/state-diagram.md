@@ -56,14 +56,16 @@ Cette matrice est identique à `ALLOWED_TRANSITIONS` dans `ticketStateMachine.js
 
 ## 4. Réponses d'erreur
 
-| Situation | Code HTTP | Code applicatif |
+Le backend renvoie toujours un corps `{"detail": "<texte>"}` (classe `AppError`, `backend/app/core/errors.py`). Le frontend en déduit un code (`frontend/src/utils/errors.js`) :
+
+| Situation | Statut HTTP | Code déduit par le frontend |
 |---|---|---|
-| Transition absente de la matrice | `409` | `TICKET_TRANSITION_INVALID` (corps : `from`, `to`, `allowed`) |
+| Transition absente de la matrice | `409` | `TICKET_TRANSITION_INVALID`, **seulement si** `detail` contient le mot `transition` en minuscules |
 | Rôle non autorisé pour cette transition | `403` | `FORBIDDEN` |
 | Ticket inconnu | `404` | `NOT_FOUND` |
 | Jeton absent ou invalide | `401` | `UNAUTHORIZED` |
 
-Le code `TICKET_TRANSITION_INVALID` est celui déjà levé par le frontend ; le backend doit renvoyer la même chose pour que l'interface affiche le bon message.
+Pour une transition illégale, le texte de `detail` doit donc contenir `transition` (par exemple « Illegal ticket transition EN_ATTENTE -> TERMINE »). Sans ce mot, l'interface affiche le message générique de conflit.
 
 ## 5. Invariants déjà imposés par la base (migration `0001`)
 
