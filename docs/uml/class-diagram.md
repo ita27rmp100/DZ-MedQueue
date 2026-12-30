@@ -2,7 +2,7 @@
 
 Référence contractuelle : `origin/integrate-frontend` (`mocks/seedData.js`, `mocks/mockBackend.js`, `mocks/specialties.csv`, `utils/constants.js`).
 
-> **Statut** : conception validée before implémentation. Les **méthodes** indiquées « prévu » dans le diagramme seront implémentées aux étapes 4 à 7 ; elles ne sont pas encore dans le code. Aucune machine à états n'est implémentée à ce stade.
+> **Statut** : conception validée before implémentation. Les **méthodes** indiquées « prévu » dans le diagramme seront implémentées aux étapes 4 à 7 ; elles ne sont pas encore dans le code. La machine à états des tickets est implémentée dans `backend/app/domain/ticket_state_machine.py` : voir [ticket-state-machine.md](ticket-state-machine.md).
 
 ## 1. Entités
 
@@ -182,7 +182,7 @@ Objets en camelCase ; seules `access_token`, `active_day_id`, `server_time` et l
 
 ## 9. Diagramme de classes UML (Mermaid)
 
-> Toutes les méthodes ci-dessous sont **prévues** (étapes 4 à 7), pas encore implémentées.
+> Toutes les méthodes ci-dessous sont **prévues** (étapes 4 à 7), pas encore implémentées. Pour les transitions de `Ticket.status`, voir [ticket-state-machine.md](ticket-state-machine.md).
 
 ```mermaid
 classDiagram
