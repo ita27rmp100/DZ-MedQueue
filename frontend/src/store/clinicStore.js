@@ -4,6 +4,7 @@ import {
   createConsultationDay,
   createTicket,
   getBootstrap,
+  getTickets,
   openConsultationDay,
   resetDemo,
   setTicketDelay,
@@ -67,6 +68,33 @@ export const useClinicStore = create((set, get) => {
         });
       } catch (error) {
         set({ loading: false, error });
+        throw error;
+      }
+    },
+
+    /**
+     * Lightweight queue poll used by the live dashboard. Reuses the existing
+     * getTickets() service (no duplicated API requests) and only updates
+     * ticket/queue data so reference data stays stable.
+     */
+    refreshTickets: async ({ silent = true } = {}) => {
+      if (!silent) set({ loading: true, error: null });
+      try {
+        const data = await getTickets(token(), {});
+        set((state) => {
+          const tickets = data.tickets ?? state.tickets;
+          return {
+            tickets,
+            stats: data.stats ?? computeDayStats(tickets, state.activeDayId),
+            loading: false,
+            error: silent ? state.error : null,
+            lastSyncedAt: Date.now(),
+          };
+        });
+        return data;
+      } catch (error) {
+        if (!silent) set({ loading: false, error });
+        // Silent polling failures keep existing queue data visible.
         throw error;
       }
     },
