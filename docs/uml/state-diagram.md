@@ -1,17 +1,17 @@
 # DZ-MedQueue — Diagramme d'états-transitions : cycle de vie d'un `Ticket`
 
-> **Statut** : conception conforme au cahier des charges (contrainte métier ii) et au code existant. La machine à états du **frontend** est implémentée (`frontend/src/utils/ticketStateMachine.js`, testée). La machine à états du **backend** n'est pas encore implémentée (carte #23) ; la base impose déjà les valeurs autorisées et trois invariants (migration `0001_initial_schema`).
+> **Statut** : la machine à états est implémentée côté **frontend** (`frontend/src/utils/ticketStateMachine.js`) et côté **backend** en fonctions pures (`backend/app/domain/ticket_state_machine.py`, sans base ni HTTP). La base impose les valeurs autorisées et des invariants (migration `0001_initial_schema`). La création des tickets, la route de changement de statut et les gardes marquées « prévue » **ne sont pas encore implémentées**.
 
 ## 1. Diagramme
 
 ```mermaid
 stateDiagram-v2
-    [*] --> EN_ATTENTE : créer le ticket [journée OUVERTE, aucun ticket actif pour ce patient]
+    [*] --> EN_ATTENTE : créer le ticket (prévu) [journée OUVERTE, aucun ticket actif]
 
     EN_ATTENTE --> APPELE : appeler() [rôle SECRETARY]
     EN_ATTENTE --> ABSENT : marquerAbsent() [rôle SECRETARY]
 
-    APPELE --> EN_CONSULTATION : demarrer() [rôle DOCTOR du ticket, aucune consultation en cours pour ce médecin]
+    APPELE --> EN_CONSULTATION : demarrer() [rôle DOCTOR du ticket]
     APPELE --> ABSENT : marquerAbsent() [rôle SECRETARY]
 
     EN_CONSULTATION --> TERMINE : terminer() [rôle DOCTOR du ticket]
@@ -24,9 +24,15 @@ stateDiagram-v2
         des heures estimées
     end note
 
+    note left of APPELE
+        Gardes prévues (service) :
+        journée OUVERTE pour toute transition,
+        une seule consultation en cours par médecin
+    end note
+
     note right of ABSENT
         Retiré de la file : les heures estimées
-        des tickets suivants sont recalculées
+        des tickets suivants seront recalculées (prévu)
     end note
 ```
 
@@ -42,30 +48,34 @@ Ligne = état courant, colonne = état demandé. Tout couple absent de la liste 
 | `TERMINE` (final) | interdite | interdite | interdite | – | interdite |
 | `ABSENT` (final) | interdite | interdite | interdite | interdite | – |
 
-Cette matrice est identique à `ALLOWED_TRANSITIONS` dans `ticketStateMachine.js`.
+Cette matrice est identique à `ALLOWED_TRANSITIONS` dans le frontend et le backend : **5 transitions autorisées, 20 interdites** (boucles, retours arrière, sauts, sorties d'un état final). Un statut inconnu n'autorise aucune transition.
 
 ## 3. Événements, gardes et effets
 
-| Transition | Événement | Garde | Effet sur le ticket |
+| Transition | Événement | Garde (domaine) | Horodatage écrit |
 |---|---|---|---|
-| création → `EN_ATTENTE` | `POST /tickets` | une journée `OUVERTE` existe ; le patient n'a pas déjà un ticket actif ce jour | `status = EN_ATTENTE`, `sequence` attribuée, `created_at` |
-| `EN_ATTENTE` → `APPELE` | `PATCH /tickets/{id}/status` | rôle `SECRETARY` | `called_at` renseigné |
-| `APPELE` → `EN_CONSULTATION` | `PATCH /tickets/{id}/status` | rôle `DOCTOR` du ticket ; pas d'autre ticket `EN_CONSULTATION` pour ce médecin ce jour | `consultation_started_at` renseigné |
-| `EN_CONSULTATION` → `TERMINE` | `PATCH /tickets/{id}/status` | rôle `DOCTOR` du ticket | `completed_at` renseigné |
-| `EN_ATTENTE` ou `APPELE` → `ABSENT` | `PATCH /tickets/{id}/status` | rôle `SECRETARY` | `absence_marked_at` renseigné ; recalcul en cascade des suivants |
+| création → `EN_ATTENTE` | `POST /tickets` (prévu) | journée `OUVERTE`, pas de ticket actif (prévu) | `created_at` |
+| `EN_ATTENTE` → `APPELE` | `PATCH /tickets/{id}/status` (prévu) | rôle `SECRETARY` | `called_at` |
+| `APPELE` → `EN_CONSULTATION` | idem | rôle `DOCTOR`, propriétaire du ticket | `consultation_started_at` |
+| `EN_CONSULTATION` → `TERMINE` | idem | rôle `DOCTOR`, propriétaire du ticket | `completed_at` |
+| `EN_ATTENTE` ou `APPELE` → `ABSENT` | idem | rôle `SECRETARY` | `absence_marked_at` |
+
+- **Propriétaire** : `actor.doctor_id` et `ticket.doctor_id` sont tous deux renseignés et égaux, sinon `403`. Un `PATIENT` ne peut déclencher aucune transition.
+- **Domaine pur** : l'heure `at` (UTC) est fournie par l'appelant. `plan_transition` ne modifie pas le ticket, il renvoie un `TransitionPlan`.
+- **Gardes prévues, appliquées par le service** : journée `OUVERTE` pour toute transition ; aucune autre consultation `EN_CONSULTATION` pour ce médecin au démarrage.
 
 ## 4. Réponses d'erreur
 
-Le backend renvoie toujours un corps `{"detail": "<texte>"}` (classe `AppError`, `backend/app/core/errors.py`). Le frontend en déduit un code (`frontend/src/utils/errors.js`) :
+Le backend renvoie `{"detail": "<texte>"}` (`AppError`, `backend/app/core/errors.py`). La transition est contrôlée **avant** les droits : un couple interdit donne `409` quel que soit le rôle.
 
 | Situation | Statut HTTP | Code déduit par le frontend |
 |---|---|---|
-| Transition absente de la matrice | `409` | `TICKET_TRANSITION_INVALID`, **seulement si** `detail` contient le mot `transition` en minuscules |
-| Rôle non autorisé pour cette transition | `403` | `FORBIDDEN` |
-| Ticket inconnu | `404` | `NOT_FOUND` |
+| Transition absente de la matrice | `409` | `TICKET_TRANSITION_INVALID` |
+| Rôle ou propriétaire non autorisé | `403` | `FORBIDDEN` |
+| Ticket inconnu (prévu, hors domaine) | `404` | `NOT_FOUND` |
 | Jeton absent ou invalide | `401` | `UNAUTHORIZED` |
 
-Pour une transition illégale, le texte de `detail` doit donc contenir `transition` (par exemple « Illegal ticket transition EN_ATTENTE -> TERMINE »). Sans ce mot, l'interface affiche le message générique de conflit.
+Message d'une transition illégale : `transition invalide : EN_ATTENTE -> TERMINE (attendu : APPELE, ABSENT)`. Le mot `transition` en minuscules est nécessaire au frontend.
 
 ## 5. Invariants déjà imposés par la base (migration `0001`)
 
@@ -76,6 +86,6 @@ Pour une transition illégale, le texte de `detail` doit donc contenir `transiti
 | Un seul ticket actif par patient et par jour | index unique partiel `uq_active_patient_ticket` (`status IN ('EN_ATTENTE','APPELE','EN_CONSULTATION')`) |
 | Numéro de ticket unique par jour | contrainte `uq_ticket_day_sequence` sur `(day_id, sequence)` |
 
-## 6. Concurrence (à implémenter, carte #23)
+## 6. Concurrence (prévue, service des tickets)
 
 Deux utilisateurs peuvent agir sur le même ticket en même temps (par exemple la secrétaire marque absent pendant que le médecin démarre). La transition doit être **atomique** : lire l'état courant et le modifier dans la même transaction, avec verrou de ligne ou `UPDATE ... WHERE id = :id AND status = :état_attendu` suivi du contrôle du nombre de lignes modifiées. Si aucune ligne n'est modifiée, répondre `409`. Le contrôle du frontend ne sert qu'à masquer les boutons ; il ne remplace pas ce contrôle serveur.
