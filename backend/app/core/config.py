@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     test_database_url: str | None = None
     jwt_secret: str
     frontend_url: str = "http://localhost:5173"
-    access_token_expire_minutes: int = 60
+    access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
     environment: str = "development"
 
     @field_validator("test_database_url", mode="before")

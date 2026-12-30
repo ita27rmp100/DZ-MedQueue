@@ -9,11 +9,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from app.api.dependencies import get_db
 from app.core.config import Settings, _database_identity
 from app.core.database import build_engine, create_session_factory
+from app.main import create_app
 
 
 def _normalize_dsn(value: str) -> str:
@@ -71,3 +74,15 @@ def db_session(engine) -> Iterator[Session]:
         if transaction.is_active:
             transaction.rollback()
         connection.close()
+
+
+@pytest.fixture
+def client(db_session: Session) -> Iterator[TestClient]:
+    """HTTP client wired to the rollback-only db_session (never to dev DB)."""
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
