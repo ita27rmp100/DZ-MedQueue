@@ -47,6 +47,22 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # Throwaway PostgreSQL used only by the integration tests. It is destroyed at
+    # the end of the job and is never the Supabase production database.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dzmedqueue_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -65,8 +81,19 @@ jobs:
       - name: Format check (black)
         run: black --check .
 
-      # The current tests need no database: tests/conftest.py sets fake URLs
-      # and a random JWT secret. When integration tests arrive, add a postgres
-      # service here and pass TEST_DATABASE_URL as an environment variable.
-      - name: Tests (pytest)
+      # Settings requires DATABASE_URL and JWT_SECRET to load, so this step gets
+      # fake values (not real secrets). The migration itself targets
+      # TEST_DATABASE_URL because of "-x db=test".
+      - name: Apply migrations to the test database
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dzmedqueue_test
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dzmedqueue_unused
+          JWT_SECRET: ci-only-secret-not-used-in-production-0123456789
+        run: alembic -x db=test upgrade head
+
+      # Only TEST_DATABASE_URL is set here: without it the integration tests are
+      # skipped. tests/conftest.py supplies fake values for the unit tests.
+      - name: Tests (pytest, unit and integration)
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dzmedqueue_test
         run: pytest
