@@ -121,4 +121,4 @@ Les tests backend actuels n'ont pas besoin de base de données.
   - [États-transitions : cycle de vie d'un ticket](docs/uml/state-diagram.md)
   - [Activité : recalcul en cascade des heures estimées](docs/uml/activity-diagram.md)
   - [Déploiement](docs/uml/deployment-diagram.md)
-- `ADR.md`, `DEPLOYMENT.md`, rapports de sprint : à venir.
+- [Journal des décisions d'architecture](docs/ADR.md), [Guide de déploiement](docs/DEPLOYMENT.md), [Rapport du Sprint 1](docs/SPRINT_1.md).
