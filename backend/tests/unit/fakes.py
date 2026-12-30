@@ -1,6 +1,9 @@
 """In-memory Session stand-in for unit tests (never connects to a database)."""
 
 import uuid
+from typing import Any
+
+from sqlalchemy.dialects import postgresql
 
 from app.models import Doctor, User
 
@@ -47,3 +50,61 @@ class RecordingSession:
 
     def close(self) -> None:
         self.closed = True
+
+
+class _QueryResult:
+    """Minimal stand-in for SQLAlchemy ScalarResult / Result."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class QueryRecordingSession:
+    """Records compiled SQL and returns canned rows; deliberately has no commit."""
+
+    PG = postgresql.dialect()
+
+    def __init__(
+        self,
+        *,
+        scalar_result: Any = None,
+        scalars_result: list[Any] | None = None,
+        rows: list[tuple[Any, ...]] | None = None,
+    ) -> None:
+        self.statements: list[str] = []
+        self.get_calls: list[tuple[type, object]] = []
+        self.added: list[object] = []
+        self.scalar_result = scalar_result
+        self.scalars_result = scalars_result if scalars_result is not None else []
+        self.rows = rows
+
+    def _record(self, statement: Any) -> str:
+        sql = str(
+            statement.compile(dialect=self.PG, compile_kwargs={"literal_binds": True})
+        )
+        self.statements.append(sql)
+        return sql
+
+    def scalar(self, statement: Any) -> Any:
+        self._record(statement)
+        return self.scalar_result
+
+    def scalars(self, statement: Any) -> _QueryResult:
+        self._record(statement)
+        return _QueryResult(self.scalars_result)
+
+    def execute(self, statement: Any) -> _QueryResult:
+        sql = self._record(statement)
+        # An SQL `false` predicate can never return rows in a real database.
+        rows = [] if "false" in sql else (self.rows or [])
+        return _QueryResult(rows)
+
+    def get(self, model: type, ident: object) -> Any:
+        self.get_calls.append((model, ident))
+        return None
+
+    def add(self, obj: object) -> None:
+        self.added.append(obj)
