@@ -114,5 +114,11 @@ Les tests backend actuels n'ont pas besoin de base de données.
 ## Documentation
 
 - [Guide de contribution](CONTRIBUTING.md) : branches, commits, Pull Requests.
-- [Diagramme de classes](docs/uml/class-diagram.md)
-- Autres diagrammes UML, `ADR.md`, `DEPLOYMENT.md`, rapports de sprint : à venir.
+- Diagrammes UML (Mermaid) :
+  - [Cas d'utilisation](docs/uml/use-case-diagram.md)
+  - [Classes](docs/uml/class-diagram.md)
+  - [Séquence : prise de ticket et recalcul](docs/uml/sequence-diagram.md)
+  - [États-transitions : cycle de vie d'un ticket](docs/uml/state-diagram.md)
+  - [Activité : recalcul en cascade des heures estimées](docs/uml/activity-diagram.md)
+  - [Déploiement](docs/uml/deployment-diagram.md)
+- `ADR.md`, `DEPLOYMENT.md`, rapports de sprint : à venir.
