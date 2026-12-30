@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from app.schemas.auth import CamelModel
 
@@ -21,7 +21,9 @@ def day_label(status: str) -> str:
     return DAY_LABELS.get(status, "")
 
 
-class DayCreate(CamelModel):
+class DayCreate(BaseModel):
+    """Single-word field needs no alias generator (avoids FastAPI/Pydantic warnings)."""
+
     date: date
 
 

@@ -165,3 +165,53 @@ def test_stats_ignore_unknown_statuses_and_keep_total_consistent() -> None:
         session, day_id=uuid.uuid4(), viewer=_viewer("SECRETARY")  # type: ignore[arg-type]
     )
     assert stats == DayStats(total=2, waiting=2)
+
+
+def test_stats_by_days_are_grouped_once_for_all_days() -> None:
+    first_id, second_id = uuid.uuid4(), uuid.uuid4()
+    session = QueryRecordingSession(
+        rows=[
+            (first_id, "EN_ATTENTE", 2),
+            (first_id, "TERMINE", 1),
+            (second_id, "ABSENT", 1),
+        ]
+    )
+
+    stats = repo.get_stats_by_days(
+        session,  # type: ignore[arg-type]
+        day_ids=[first_id, second_id],
+        viewer=_viewer("SECRETARY"),
+    )
+
+    assert stats == {
+        first_id: DayStats(total=3, waiting=2, completed=1),
+        second_id: DayStats(total=1, absent=1),
+    }
+    assert len(session.statements) == 1
+    assert "GROUP BY tickets.day_id, tickets.status" in session.statements[0]
+
+
+def test_stats_by_days_scopes_to_viewer_and_handles_empty_list() -> None:
+    session = QueryRecordingSession()
+    empty = repo.get_stats_by_days(
+        session, day_ids=[], viewer=_viewer("SECRETARY")  # type: ignore[arg-type]
+    )
+    assert empty == {}
+    assert session.statements == []
+
+    doctor_id = uuid.uuid4()
+    other_doctor_id = uuid.uuid4()
+    day_id = uuid.uuid4()
+    session = QueryRecordingSession(
+        rows=[
+            (day_id, "EN_ATTENTE", 99, str(other_doctor_id)),
+            (day_id, "TERMINE", 2, str(doctor_id)),
+        ]
+    )
+    stats = repo.get_stats_by_days(
+        session,  # type: ignore[arg-type]
+        day_ids=[day_id],
+        viewer=_viewer("DOCTOR", doctor_id=doctor_id),
+    )
+    assert stats == {day_id: DayStats(total=2, completed=2)}
+    assert f"tickets.doctor_id = '{doctor_id}'" in session.statements[0]

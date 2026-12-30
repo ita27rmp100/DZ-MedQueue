@@ -99,8 +99,17 @@ class QueryRecordingSession:
     def execute(self, statement: Any) -> _QueryResult:
         sql = self._record(statement)
         # An SQL `false` predicate can never return rows in a real database.
-        rows = [] if "false" in sql else (self.rows or [])
-        return _QueryResult(rows)
+        rows = [] if "false" in sql else list(self.rows or [])
+        # Rows may carry an optional last element tagging their doctor/patient FK.
+        for column in ("tickets.doctor_id", "tickets.patient_id"):
+            marker = f"{column} = '"
+            if marker in sql:
+                expected = sql.split(marker, 1)[1].split("'", 1)[0]
+                rows = [
+                    row for row in rows if len(row) <= 3 or str(row[-1]) == expected
+                ]
+        expected_columns = 3 if "tickets.day_id, tickets.status, count(" in sql else 2
+        return _QueryResult([tuple(row[:expected_columns]) for row in rows])
 
     def get(self, model: type, ident: object) -> Any:
         self.get_calls.append((model, ident))

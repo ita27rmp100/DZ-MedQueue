@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
@@ -86,3 +87,28 @@ def get_stats_by_day(session: Session, *, day_id: uuid.UUID, viewer: User) -> Da
         if field is not None:
             counts[field] = int(count)
     return DayStats(total=sum(counts.values()), **counts)
+
+
+def get_stats_by_days(
+    session: Session, *, day_ids: Sequence[uuid.UUID], viewer: User
+) -> dict[uuid.UUID, DayStats]:
+    """Role-scoped stats for several days in a single grouped query (no N+1)."""
+    if not day_ids:
+        return {}
+    statement = _scope_by_viewer(
+        select(Ticket.day_id, Ticket.status, func.count(Ticket.id))
+        .where(Ticket.day_id.in_(day_ids))
+        .group_by(Ticket.day_id, Ticket.status),
+        viewer,
+    )
+    counts_by_day: dict[uuid.UUID, dict[str, int]] = {
+        day_id: dict.fromkeys(STATUS_TO_STAT_FIELD.values(), 0) for day_id in day_ids
+    }
+    for day_id, status, count in session.execute(statement).all():
+        field = STATUS_TO_STAT_FIELD.get(status)
+        if field is not None and day_id in counts_by_day:
+            counts_by_day[day_id][field] = int(count)
+    return {
+        day_id: DayStats(total=sum(counts.values()), **counts)
+        for day_id, counts in counts_by_day.items()
+    }
