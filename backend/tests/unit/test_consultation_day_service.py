@@ -369,10 +369,27 @@ def test_close_day_marks_day_closed_and_keeps_opener(
     day.opened_at = opened_at
     day.opened_by = opener.id
     locked: list[uuid.UUID] = []
+    bulk_calls: list[dict[str, object]] = []
     monkeypatch.setattr(
         service.day_repo,
         "get_by_id_for_update",
         lambda _s, day_id: locked.append(day_id) or day,
+    )
+    monkeypatch.setattr(
+        service.day_repo, "has_in_progress_consultation", lambda _s, _id: False
+    )
+    monkeypatch.setattr(
+        service.day_repo,
+        "mark_waiting_called_absent",
+        lambda _s, day_id, *, at, timestamp_field, statuses: bulk_calls.append(
+            {
+                "day_id": day_id,
+                "at": at,
+                "timestamp_field": timestamp_field,
+                "statuses": tuple(statuses),
+            }
+        )
+        or 2,
     )
     monkeypatch.setattr(
         service.day_repo,
@@ -384,6 +401,11 @@ def test_close_day_marks_day_closed_and_keeps_opener(
     result = service.close_day(day.id, session, opener)  # type: ignore[arg-type]
 
     assert locked == [day.id]
+    assert len(bulk_calls) == 1
+    assert bulk_calls[0]["day_id"] == day.id
+    assert bulk_calls[0]["timestamp_field"] == "absence_marked_at"
+    assert bulk_calls[0]["statuses"] == ("EN_ATTENTE", "APPELE")
+    assert bulk_calls[0]["at"] == day.closed_at
     assert day.status == "FERMEE"
     assert day.closed_at is not None and day.closed_at.tzinfo == UTC
     assert day.closed_at >= opened_at
@@ -420,11 +442,45 @@ def test_close_day_rejects_missing_and_non_open_days(
     assert session.rollbacks == 1
 
 
+def test_close_day_refuses_when_consultation_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = _day("OUVERTE")
+    monkeypatch.setattr(service.day_repo, "get_by_id_for_update", lambda _s, _id: day)
+    monkeypatch.setattr(
+        service.day_repo, "has_in_progress_consultation", lambda _s, _id: True
+    )
+    monkeypatch.setattr(
+        service.day_repo,
+        "mark_waiting_called_absent",
+        lambda *_a, **_k: pytest.fail("bulk absence must not run on refusal"),
+    )
+    session = RecordingSession()
+
+    with pytest.raises(AppError) as exc_info:
+        service.close_day(day.id, session, _user())  # type: ignore[arg-type]
+
+    assert (exc_info.value.status_code, exc_info.value.detail) == (
+        409,
+        "DAY_HAS_CONSULTATION_IN_PROGRESS",
+    )
+    assert day.status == "OUVERTE"
+    assert day.closed_at is None
+    assert session.commits == 0
+    assert session.rollbacks == 1
+
+
 def test_close_day_rolls_back_on_unexpected_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         service.day_repo, "get_by_id_for_update", lambda _s, _id: _day("OUVERTE")
+    )
+    monkeypatch.setattr(
+        service.day_repo, "has_in_progress_consultation", lambda _s, _id: False
+    )
+    monkeypatch.setattr(
+        service.day_repo, "mark_waiting_called_absent", lambda *_a, **_k: 0
     )
     session = RecordingSession(commit_error=RuntimeError("boom"))
 

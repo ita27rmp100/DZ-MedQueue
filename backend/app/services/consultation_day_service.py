@@ -9,6 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.domain.ticket_state_machine import (
+    ALLOWED_TRANSITIONS,
+    TIMESTAMP_FIELD_FOR_TARGET,
+)
 from app.models import ConsultationDay, User
 from app.repositories import consultation_day_repository as day_repo
 from app.schemas.consultation_day import DayCreate, DayPublic, DayStats, day_label
@@ -19,6 +23,7 @@ DAY_ALREADY_EXISTS_DETAIL = "DAY_ALREADY_EXISTS"
 DAY_ALREADY_OPEN_DETAIL = "DAY_ALREADY_OPEN"
 DAY_CLOSED_DETAIL = "DAY_CLOSED"
 DAY_NOT_OPEN_DETAIL = "DAY_NOT_OPEN"
+DAY_HAS_CONSULTATION_IN_PROGRESS_DETAIL = "DAY_HAS_CONSULTATION_IN_PROGRESS"
 NOT_FOUND_DETAIL = "NOT_FOUND"
 
 
@@ -106,16 +111,39 @@ def open_day(day_id: uuid.UUID, session: Session, actor: User) -> DayPublic:
 
 
 def close_day(day_id: uuid.UUID, session: Session, actor: User) -> DayPublic:
-    """Transition OUVERTE -> FERMEE definitively (no reopening)."""
+    """Transition OUVERTE -> FERMEE definitively (no reopening).
+
+    On close, waiting/called tickets become ABSENT in the same locked
+    transaction; a day with an in-progress consultation is refused.
+    """
     try:
         day = day_repo.get_by_id_for_update(session, day_id)
         if day is None:
             raise AppError(404, NOT_FOUND_DETAIL)
         if day.status != "OUVERTE":
             raise AppError(409, DAY_NOT_OPEN_DETAIL)
+        if day_repo.has_in_progress_consultation(session, day.id):
+            raise AppError(409, DAY_HAS_CONSULTATION_IN_PROGRESS_DETAIL)
+
+        # Sources derived from the state machine (no duplicated rule): statuses that
+        # can transition to ABSENT become ABSENT at close, with the ABSENT timestamp.
+        absent_timestamp_field = TIMESTAMP_FIELD_FOR_TARGET["ABSENT"]
+        absent_sources = tuple(
+            status
+            for status, targets in ALLOWED_TRANSITIONS.items()
+            if "ABSENT" in targets
+        )
+        now = datetime.now(UTC)
+        day_repo.mark_waiting_called_absent(
+            session,
+            day.id,
+            at=now,
+            timestamp_field=absent_timestamp_field,
+            statuses=absent_sources,
+        )
 
         day.status = "FERMEE"
-        day.closed_at = datetime.now(UTC)
+        day.closed_at = now
         session.commit()
     except Exception:
         session.rollback()

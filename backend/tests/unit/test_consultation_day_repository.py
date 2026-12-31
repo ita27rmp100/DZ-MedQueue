@@ -215,3 +215,58 @@ def test_stats_by_days_scopes_to_viewer_and_handles_empty_list() -> None:
     )
     assert stats == {day_id: DayStats(total=2, completed=2)}
     assert f"tickets.doctor_id = '{doctor_id}'" in session.statements[0]
+
+
+def test_has_in_progress_consultation_is_bounded_and_scoped() -> None:
+    session = QueryRecordingSession(scalar_result=None)
+    day_id = uuid.uuid4()
+
+    assert repo.has_in_progress_consultation(session, day_id) is False  # type: ignore[arg-type]
+    assert len(session.statements) == 1
+    sql = session.statements[0]
+    assert "FROM tickets" in sql
+    assert f"tickets.day_id = '{day_id}'" in sql
+    assert "EN_CONSULTATION" in sql
+    assert "LIMIT" in sql.upper()
+
+
+def test_mark_waiting_called_absent_is_bulk_update() -> None:
+    from datetime import UTC, datetime
+
+    session = QueryRecordingSession()
+    day_id = uuid.uuid4()
+    at = datetime(2026, 5, 13, 10, 0, tzinfo=UTC)
+
+    rowcount = repo.mark_waiting_called_absent(
+        session,  # type: ignore[arg-type]
+        day_id,
+        at=at,
+        timestamp_field="absence_marked_at",
+        statuses=("EN_ATTENTE", "APPELE"),
+    )
+
+    assert rowcount == 0
+    assert len(session.statements) == 1
+    sql = session.statements[0]
+    sql_up = sql.upper()
+    assert sql_up.startswith("UPDATE TICKETS")
+    assert f"tickets.day_id = '{day_id}'" in sql
+    assert "EN_ATTENTE" in sql
+    assert "APPELE" in sql
+    assert "absence_marked_at" in sql
+    assert "status" in sql
+    # no per-ticket select
+    assert "SELECT" not in sql_up
+
+
+def test_mark_waiting_called_absent_noop_on_empty_statuses() -> None:
+    session = QueryRecordingSession()
+    rowcount = repo.mark_waiting_called_absent(
+        session,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        at=None,  # type: ignore[arg-type]
+        timestamp_field="absence_marked_at",
+        statuses=(),
+    )
+    assert rowcount == 0
+    assert session.statements == []
