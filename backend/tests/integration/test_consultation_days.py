@@ -500,6 +500,201 @@ def test_stats_are_filtered_by_role_with_real_tickets(
         "absent": 0,
     }
 
+    # Day has an in-progress consultation: close must be refused with no changes.
+    closed = client.post(f"/consultation-days/{day_id}/close", headers=secretary)
+    assert closed.status_code == 409
+    assert closed.json() == {"detail": "DAY_HAS_CONSULTATION_IN_PROGRESS"}
+    day_row = db_session.get(ConsultationDay, day_id)
+    assert day_row is not None
+    db_session.refresh(day_row)
+    assert day_row.status == "OUVERTE"
+    assert day_row.closed_at is None
+
+
+def test_close_day_marks_waiting_and_called_absent_atomically(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    secretary = demo_tokens["SECRETARY"]
+    day = _create_day(client, secretary, db_session)
+    day_id = uuid.UUID(day["id"])
+    assert (
+        client.post(f"/consultation-days/{day_id}/open", headers=secretary).status_code
+        == 200
+    )
+
+    dr_amine = db_session.scalar(
+        select(Doctor).where(Doctor.full_name == "Dr. Amine Benali")
+    )
+    dr_salma = db_session.scalar(
+        select(Doctor).where(Doctor.full_name == "Dr. Salma Haddad")
+    )
+    specialty = db_session.scalar(select(Specialty).where(Specialty.code == "MG"))
+    patient_user = user_repository.get_by_email_lower(db_session, "patient@medqueue.dz")
+    assert dr_amine is not None and dr_salma is not None and specialty is not None
+    assert patient_user is not None and patient_user.patient_id is not None
+    p1 = patient_user.patient_id
+    p2 = Patient(full_name=f"P2 {uuid.uuid4().hex[:8]}")
+    p3 = Patient(full_name=f"P3 {uuid.uuid4().hex[:8]}")
+    p4 = Patient(full_name=f"P4 {uuid.uuid4().hex[:8]}")
+    db_session.add_all([p2, p3, p4])
+    db_session.flush()
+
+    waiting = Ticket(
+        day_id=day_id,
+        sequence=1,
+        patient_id=p1,
+        doctor_id=dr_amine.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONSULTATION",
+        delay_minutes=0,
+    )
+    called = Ticket(
+        day_id=day_id,
+        sequence=2,
+        patient_id=p2.id,
+        doctor_id=dr_amine.id,
+        specialty_id=specialty.id,
+        status="APPELE",
+        reason_key="CONSULTATION",
+        delay_minutes=0,
+    )
+    done = Ticket(
+        day_id=day_id,
+        sequence=3,
+        patient_id=p3.id,
+        doctor_id=dr_salma.id,
+        specialty_id=specialty.id,
+        status="TERMINE",
+        reason_key="CONTROLE",
+        delay_minutes=0,
+    )
+    already_absent = Ticket(
+        day_id=day_id,
+        sequence=4,
+        patient_id=p4.id,
+        doctor_id=dr_salma.id,
+        specialty_id=specialty.id,
+        status="ABSENT",
+        reason_key="CONTROLE",
+        delay_minutes=0,
+        absence_marked_at=None,
+    )
+    db_session.add_all([waiting, called, done, already_absent])
+    db_session.flush()
+
     closed = client.post(f"/consultation-days/{day_id}/close", headers=secretary)
     assert closed.status_code == 200
-    assert closed.json()["stats"]["total"] == 6
+    body = closed.json()
+    assert body["status"] == "FERMEE"
+    assert body["closedAt"] is not None
+
+    db_session.refresh(waiting)
+    db_session.refresh(called)
+    db_session.refresh(done)
+    db_session.refresh(already_absent)
+    day_row = db_session.get(ConsultationDay, day_id)
+    assert day_row is not None
+
+    assert waiting.status == "ABSENT"
+    assert waiting.absence_marked_at is not None
+    assert called.status == "ABSENT"
+    assert called.absence_marked_at is not None
+    assert waiting.absence_marked_at == called.absence_marked_at == day_row.closed_at
+    assert done.status == "TERMINE"
+    assert done.absence_marked_at is None
+    assert already_absent.status == "ABSENT"
+    # untouched (was already ABSENT, we did not rewrite it)
+    assert already_absent.absence_marked_at is None
+    assert day_row.status == "FERMEE"
+
+    # stats reflect the bulk change
+    assert body["stats"]["absent"] == 3
+    assert body["stats"]["waiting"] == 0
+    assert body["stats"]["called"] == 0
+    assert body["stats"]["completed"] == 1
+
+
+def test_close_day_refuses_when_consultation_in_progress_without_changes(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    secretary = demo_tokens["SECRETARY"]
+    doctor_headers = demo_tokens["DOCTOR"]
+    day = _create_day(client, secretary, db_session)
+    day_id = day["id"]
+    assert (
+        client.post(f"/consultation-days/{day_id}/open", headers=secretary).status_code
+        == 200
+    )
+
+    # Create two tickets via API (committed) so a service rollback on the refused
+    # close does not erase them.
+    dr_amine = db_session.scalar(
+        select(Doctor).where(Doctor.full_name == "Dr. Amine Benali")
+    )
+    assert dr_amine is not None
+
+    registered = client.post(
+        "/auth/register",
+        json={
+            "fullName": "Patient Close Test",
+            "email": f"close.{uuid.uuid4().hex[:10]}@medqueue.dz",
+            "password": "patient123",
+        },
+    )
+    assert registered.status_code == 201
+    p2_id = registered.json()["user"]["patientId"]
+
+    t1 = client.post(
+        "/tickets",
+        headers=demo_tokens["PATIENT"],
+        json={"doctorId": str(dr_amine.id), "reasonKey": "CONSULTATION"},
+    )
+    assert t1.status_code == 201
+    t1_id = t1.json()["ticket"]["id"]
+
+    t2 = client.post(
+        "/tickets",
+        headers=secretary,
+        json={
+            "doctorId": str(dr_amine.id),
+            "reasonKey": "CONSULTATION",
+            "patientId": p2_id,
+        },
+    )
+    assert t2.status_code == 201
+    t2_id = t2.json()["ticket"]["id"]
+
+    # Move t1 to EN_CONSULTATION (t2 remains EN_ATTENTE)
+    assert (
+        client.patch(
+            f"/tickets/{t1_id}/status", headers=secretary, json={"status": "APPELE"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/tickets/{t1_id}/status",
+            headers=doctor_headers,
+            json={"status": "EN_CONSULTATION"},
+        ).status_code
+        == 200
+    )
+
+    response = client.post(f"/consultation-days/{day_id}/close", headers=secretary)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "DAY_HAS_CONSULTATION_IN_PROGRESS"}
+
+    # No changes applied: day still open, tickets unchanged.
+    db_session.expire_all()
+    day_row = db_session.get(ConsultationDay, uuid.UUID(day_id))
+    assert day_row is not None
+    assert day_row.status == "OUVERTE"
+    assert day_row.closed_at is None
+
+    t1_row = db_session.get(Ticket, uuid.UUID(t1_id))
+    t2_row = db_session.get(Ticket, uuid.UUID(t2_id))
+    assert t1_row is not None and t2_row is not None
+    assert t1_row.status == "EN_CONSULTATION"
+    assert t2_row.status == "EN_ATTENTE"
+    assert t2_row.absence_marked_at is None

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Select, false, func, select
+from sqlalchemy import Select, false, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models import ConsultationDay, Ticket, User
@@ -112,3 +112,33 @@ def get_stats_by_days(
         day_id: DayStats(total=sum(counts.values()), **counts)
         for day_id, counts in counts_by_day.items()
     }
+
+
+def has_in_progress_consultation(session: Session, day_id: uuid.UUID) -> bool:
+    """True when at least one ticket is EN_CONSULTATION for the day (bounded)."""
+    stmt = (
+        select(Ticket.id)
+        .where(Ticket.day_id == day_id, Ticket.status == "EN_CONSULTATION")
+        .limit(1)
+    )
+    return session.scalar(stmt) is not None
+
+
+def mark_waiting_called_absent(
+    session: Session,
+    day_id: uuid.UUID,
+    *,
+    at: datetime,
+    timestamp_field: str,
+    statuses: Sequence[str],
+) -> int:
+    """Bulk-mark selected ticket statuses as ABSENT (no per-ticket query)."""
+    if not statuses:
+        return 0
+    stmt = (
+        update(Ticket)
+        .where(Ticket.day_id == day_id, Ticket.status.in_(statuses))
+        .values(status="ABSENT", **{timestamp_field: at})
+    )
+    result = session.execute(stmt)
+    return int(getattr(result, "rowcount", 0) or 0)
