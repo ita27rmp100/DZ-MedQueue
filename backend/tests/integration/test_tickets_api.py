@@ -546,3 +546,264 @@ def test_post_ticket_rejects_when_patient_already_has_active_ticket(
 
     assert response.status_code == 409
     assert response.json() == {"detail": "TICKET_ALREADY_ACTIVE"}
+
+
+def test_patch_ticket_status_requires_auth(client: TestClient) -> None:
+    response = client.patch(
+        f"/tickets/{uuid.uuid4()}/status", json={"status": "APPELE"}
+    )
+    assert response.status_code == 401
+
+
+def test_patch_ticket_status_rejects_patient_before_ticket_read(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    # random id: route must reject by role before loading ticket (no 404 leak)
+    response = client.patch(
+        f"/tickets/{uuid.uuid4()}/status",
+        headers=demo_tokens["PATIENT"],
+        json={"status": "APPELE"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_patch_ticket_status_unknown_ticket_404(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    response = client.patch(
+        f"/tickets/{uuid.uuid4()}/status",
+        headers=demo_tokens["SECRETARY"],
+        json={"status": "APPELE"},
+    )
+    assert response.status_code == 404
+    assert response.json() == {"detail": "NOT_FOUND"}
+
+
+def test_patch_ticket_status_day_not_open_409(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="FERMEE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["SECRETARY"],
+        json={"status": "APPELE"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "DAY_NOT_OPEN"}
+
+
+def test_patch_ticket_status_invalid_transition_409_contains_transition(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["DOCTOR"],
+        json={"status": "TERMINE"},
+    )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "transition" in detail
+    assert "EN_ATTENTE" in detail
+    assert "TERMINE" in detail
+
+
+def test_patch_ticket_status_forbidden_when_doctor_not_owner(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor_a, specialty, patient = _get_demo(db_session)
+    other_doctor = Doctor(
+        full_name=f"Dr Other {uuid.uuid4().hex[:6]}",
+        specialty_id=specialty.id,
+        room="Salle 9",
+    )
+    db_session.add(other_doctor)
+    db_session.flush()
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=other_doctor.id,
+        specialty_id=specialty.id,
+        status="APPELE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["DOCTOR"],  # doctor_a, not owner
+        json={"status": "EN_CONSULTATION"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_patch_ticket_status_happy_path_secretary_then_doctor(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    # SECRETARY calls
+    r1 = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["SECRETARY"],
+        json={"status": "APPELE"},
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert set(b1.keys()) == {"ticket", "tickets"}
+    assert b1["ticket"]["status"] == "APPELE"
+    assert b1["ticket"]["calledAt"] is not None
+    assert any(t["id"] == str(ticket.id) for t in b1["tickets"])
+
+    # DOCTOR starts consultation
+    r2 = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["DOCTOR"],
+        json={"status": "EN_CONSULTATION"},
+    )
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["ticket"]["status"] == "EN_CONSULTATION"
+    assert b2["ticket"]["consultationStartedAt"] is not None
+
+    # DOCTOR completes
+    r3 = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["DOCTOR"],
+        json={"status": "TERMINE"},
+    )
+    assert r3.status_code == 200
+    b3 = r3.json()
+    assert b3["ticket"]["status"] == "TERMINE"
+    assert b3["ticket"]["completedAt"] is not None
+    # response follows bootstrap visibility (secretary/doctor see open-day tickets)
+    assert any(t["id"] == str(ticket.id) for t in b3["tickets"])
+
+
+def test_patch_ticket_status_secretary_marks_absent(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="APPELE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["SECRETARY"],
+        json={"status": "ABSENT"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ticket"]["status"] == "ABSENT"
+    assert body["ticket"]["absenceMarkedAt"] is not None
+
+
+def test_patch_ticket_status_rejects_wrong_role_for_valid_transition(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    # doctor cannot call (valid transition but wrong role -> 403 per domain)
+    response = client.patch(
+        f"/tickets/{ticket.id}/status",
+        headers=demo_tokens["DOCTOR"],
+        json={"status": "APPELE"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_patch_ticket_status_consultation_in_progress_409(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+
+    in_consult = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_CONSULTATION",
+    )
+    to_start = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="APPELE",
+    )
+    assert in_consult.id != to_start.id
+
+    response = client.patch(
+        f"/tickets/{to_start.id}/status",
+        headers=demo_tokens["DOCTOR"],
+        json={"status": "EN_CONSULTATION"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "CONSULTATION_IN_PROGRESS"}

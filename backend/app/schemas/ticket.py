@@ -121,3 +121,14 @@ class TicketCreateResponse(BaseModel):
 
     ticket: TicketPublic
     tickets: list[TicketPublic]
+
+
+class TicketStatusUpdate(CamelModel):
+    status: Literal["APPELE", "EN_CONSULTATION", "TERMINE", "ABSENT"]
+
+
+class TicketMutationResponse(BaseModel):
+    """Top-level keys match frontend contract: {ticket, tickets}."""
+
+    ticket: TicketPublic
+    tickets: list[TicketPublic]

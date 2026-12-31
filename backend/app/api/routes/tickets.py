@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.api.dependencies import CurrentUser, SessionDep
-from app.schemas.ticket import TicketCreate, TicketCreateResponse, TicketListResponse
+from app.api.dependencies import CurrentUser, SessionDep, require_role
+from app.models import User
+from app.schemas.ticket import (
+    TicketCreate,
+    TicketCreateResponse,
+    TicketListResponse,
+    TicketMutationResponse,
+    TicketStatusUpdate,
+)
 from app.services import ticket_service
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
+StaffUser = Annotated[User, Depends(require_role("SECRETARY", "DOCTOR"))]
 
 
 @router.get("", response_model=TicketListResponse)
@@ -31,3 +40,13 @@ def create_ticket(
     user: CurrentUser, session: SessionDep, payload: TicketCreate
 ) -> TicketCreateResponse:
     return ticket_service.create_ticket(session, user, payload)
+
+
+@router.patch("/{ticket_id}/status", response_model=TicketMutationResponse)
+def transition_ticket(
+    ticket_id: uuid.UUID,
+    user: StaffUser,
+    session: SessionDep,
+    payload: TicketStatusUpdate,
+) -> TicketMutationResponse:
+    return ticket_service.transition_ticket(session, user, ticket_id, payload)

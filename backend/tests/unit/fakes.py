@@ -80,6 +80,7 @@ class QueryRecordingSession:
         self.scalar_result = scalar_result
         self.scalars_result = scalars_result if scalars_result is not None else []
         self.rows = rows
+        self.executed_options: list[dict[str, Any]] = []
 
     def _record(self, statement: Any) -> str:
         sql = str(
@@ -89,6 +90,8 @@ class QueryRecordingSession:
         return sql
 
     def scalar(self, statement: Any) -> Any:
+        getter = getattr(statement, "get_execution_options", None)
+        self.executed_options.append(getter() if getter else {})
         self._record(statement)
         return self.scalar_result
 

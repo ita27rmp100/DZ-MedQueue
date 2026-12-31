@@ -188,3 +188,20 @@ def test_ticket_create_response_shape() -> None:
     data = response.model_dump(by_alias=True)
     assert set(data.keys()) == {"ticket", "tickets"}
     assert data["ticket"]["patientsAhead"] == 0
+
+
+def test_ticket_status_update_accepts_valid_status() -> None:
+    from app.schemas.ticket import TicketStatusUpdate
+
+    payload = TicketStatusUpdate.model_validate({"status": "APPELE"})
+    assert payload.status == "APPELE"
+
+
+def test_ticket_status_update_rejects_invalid_status() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schemas.ticket import TicketStatusUpdate
+
+    with pytest.raises(ValidationError):
+        TicketStatusUpdate.model_validate({"status": "EN_ATTENTE"})

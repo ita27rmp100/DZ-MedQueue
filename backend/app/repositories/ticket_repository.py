@@ -182,6 +182,40 @@ def get_ticket_row_by_id(session: Session, ticket_id: uuid.UUID) -> TicketRow | 
     return _rows([result])[0]
 
 
+def get_ticket_day_id(session: Session, ticket_id: uuid.UUID) -> uuid.UUID | None:
+    """Lightweight existence/day lookup (no full ticket object loaded)."""
+    return session.scalar(select(Ticket.day_id).where(Ticket.id == ticket_id))
+
+
+def get_ticket_by_id_for_update(
+    session: Session, ticket_id: uuid.UUID
+) -> Ticket | None:
+    """Lock the ticket row (refreshing state if already in identity map)."""
+    return session.scalar(
+        select(Ticket)
+        .where(Ticket.id == ticket_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def has_active_consultation_for_doctor(
+    session: Session,
+    *,
+    day_id: uuid.UUID,
+    doctor_id: uuid.UUID,
+    exclude_ticket_id: uuid.UUID | None = None,
+) -> bool:
+    stmt = select(Ticket.id).where(
+        Ticket.day_id == day_id,
+        Ticket.doctor_id == doctor_id,
+        Ticket.status == "EN_CONSULTATION",
+    )
+    if exclude_ticket_id is not None:
+        stmt = stmt.where(Ticket.id != exclude_ticket_id)
+    return session.scalar(stmt) is not None
+
+
 def is_visible_to(ticket: Ticket, viewer: User) -> bool:
     """Role visibility rule (fail closed when the role FK is missing)."""
     if viewer.role == "SECRETARY":

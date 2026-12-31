@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.domain.ticket_position import QueueTicket, compute_patients_ahead
+from app.domain.ticket_state_machine import Actor, plan_transition
 from app.models import Ticket, User
 from app.repositories import consultation_day_repository as day_repo
 from app.repositories import ticket_repository as ticket_repo
@@ -24,12 +25,15 @@ from app.schemas.ticket import (
     TicketCreate,
     TicketCreateResponse,
     TicketListResponse,
+    TicketMutationResponse,
     TicketPublic,
+    TicketStatusUpdate,
 )
 
 SEQUENCE_FLOOR = 2401
 ACTIVE_TICKET_CONSTRAINT = "uq_active_patient_ticket"
 DAY_SEQUENCE_CONSTRAINT = "uq_ticket_day_sequence"
+ONE_CONSULTATION_CONSTRAINT = "uq_one_consultation"
 
 CLINIC = ClinicPublic(
     id="clinic-el-djazair",
@@ -370,3 +374,78 @@ def create_ticket(
         raise
 
     return TicketCreateResponse(ticket=created_public, tickets=tickets)
+
+
+def transition_ticket(
+    session: Session,
+    viewer: User,
+    ticket_id: uuid.UUID,
+    payload: TicketStatusUpdate,
+) -> TicketMutationResponse:
+    # Lightweight lookup (day_id only) so we know which day to lock first.
+    day_id = ticket_repo.get_ticket_day_id(session, ticket_id)
+    if day_id is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+
+    # Lock day first, then ticket (both FOR UPDATE). Ticket read refreshes state.
+    day = day_repo.get_by_id_for_update(session, day_id)
+    if day is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+    if day.status != "OUVERTE":
+        raise AppError(status_code=409, detail="DAY_NOT_OPEN")
+
+    ticket = ticket_repo.get_ticket_by_id_for_update(session, ticket_id)
+    if ticket is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+
+    actor = Actor(role=viewer.role, doctor_id=viewer.doctor_id, user_id=viewer.id)
+    plan = plan_transition(
+        ticket.status,
+        payload.status,
+        actor,
+        ticket_doctor_id=ticket.doctor_id,
+        at=_server_time(),
+    )
+
+    if plan.target_status == "EN_CONSULTATION":
+        if ticket_repo.has_active_consultation_for_doctor(
+            session,
+            day_id=day.id,
+            doctor_id=ticket.doctor_id,
+            exclude_ticket_id=ticket.id,
+        ):
+            raise AppError(status_code=409, detail="CONSULTATION_IN_PROGRESS")
+
+    ticket.status = plan.target_status
+    setattr(ticket, plan.timestamp_field, plan.timestamp_at)
+
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        if _is_constraint(exc, ONE_CONSULTATION_CONSTRAINT):
+            raise AppError(status_code=409, detail="CONSULTATION_IN_PROGRESS") from exc
+        raise
+
+    updated_row = ticket_repo.get_ticket_row_by_id(session, ticket.id)
+    if updated_row is None:  # pragma: no cover - defensive
+        session.rollback()
+        raise AppError(status_code=500, detail="INTERNAL_ERROR")
+
+    day_rows = ticket_repo.list_tickets_for_day(session, day.id)
+    positions = _positions_for_rows(day_rows)
+    updated_public = _to_ticket_public(
+        updated_row, patients_ahead=positions.get(ticket.id)
+    )
+
+    tickets = _bootstrap_tickets(session, viewer, active_day_id=day.id)
+
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if _is_constraint(exc, ONE_CONSULTATION_CONSTRAINT):
+            raise AppError(status_code=409, detail="CONSULTATION_IN_PROGRESS") from exc
+        raise
+
+    return TicketMutationResponse(ticket=updated_public, tickets=tickets)
