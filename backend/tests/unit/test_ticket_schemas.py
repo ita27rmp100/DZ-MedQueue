@@ -12,6 +12,8 @@ from app.schemas.ticket import (
     DoctorPublic,
     PatientPublic,
     SpecialtyPublic,
+    TicketCreate,
+    TicketCreateResponse,
     TicketListResponse,
     TicketPublic,
 )
@@ -141,3 +143,48 @@ def test_bootstrap_response_uses_snake_case_top_level_keys() -> None:
     assert "serverTime" not in data
     assert data["active_day_id"] == day.id
     assert data["days"][0]["openedAt"] is None  # nested camelCase kept
+
+
+def test_ticket_create_accepts_camel_case_and_ignores_specialty_id() -> None:
+    doctor_id = uuid.uuid4()
+    payload = TicketCreate.model_validate(
+        {
+            "doctorId": str(doctor_id),
+            "reasonKey": "CONTROLE",
+            "specialtyId": str(uuid.uuid4()),  # sent by frontend, must be ignored
+        }
+    )
+    assert payload.doctor_id == doctor_id
+    assert payload.reason_key == "CONTROLE"
+    assert payload.patient_id is None
+    # specialty_id is accepted but never used by the service
+    assert payload.specialty_id is not None
+
+
+def test_ticket_create_accepts_patient_id_for_secretary() -> None:
+    payload = TicketCreate.model_validate(
+        {
+            "doctorId": str(uuid.uuid4()),
+            "patientId": str(uuid.uuid4()),
+            "reasonKey": "URGENCE",
+        }
+    )
+    assert payload.patient_id is not None
+    assert payload.reason_key == "URGENCE"
+
+
+def test_ticket_create_rejects_invalid_reason() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        TicketCreate.model_validate(
+            {"doctorId": str(uuid.uuid4()), "reasonKey": "NOPE"}
+        )
+
+
+def test_ticket_create_response_shape() -> None:
+    response = TicketCreateResponse(ticket=_ticket(), tickets=[_ticket()])
+    data = response.model_dump(by_alias=True)
+    assert set(data.keys()) == {"ticket", "tickets"}
+    assert data["ticket"]["patientsAhead"] == 0

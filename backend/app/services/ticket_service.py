@@ -1,14 +1,16 @@
-"""Ticket read/bootstrap business logic (no commit; read-only)."""
+"""Ticket read/bootstrap/create business logic."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.errors import AppError
 from app.domain.ticket_position import QueueTicket, compute_patients_ahead
-from app.models import User
+from app.models import Ticket, User
 from app.repositories import consultation_day_repository as day_repo
 from app.repositories import ticket_repository as ticket_repo
 from app.schemas.consultation_day import DayPublic, DayStats, day_label
@@ -19,9 +21,15 @@ from app.schemas.ticket import (
     DoctorPublic,
     PatientPublic,
     SpecialtyPublic,
+    TicketCreate,
+    TicketCreateResponse,
     TicketListResponse,
     TicketPublic,
 )
+
+SEQUENCE_FLOOR = 2401
+ACTIVE_TICKET_CONSTRAINT = "uq_active_patient_ticket"
+DAY_SEQUENCE_CONSTRAINT = "uq_ticket_day_sequence"
 
 CLINIC = ClinicPublic(
     id="clinic-el-djazair",
@@ -194,6 +202,33 @@ def _to_day_public(day, stats: DayStats) -> DayPublic:
     )
 
 
+def _bootstrap_tickets(
+    session: Session, viewer: User, *, active_day_id: uuid.UUID | None
+) -> list[TicketPublic]:
+    # Same visibility as /bootstrap (includes patient history across all days).
+    if viewer.role == "PATIENT":
+        if viewer.patient_id is None:
+            return []
+        own_rows = ticket_repo.list_patient_tickets_all_days(session, viewer.patient_id)
+        concerned_day_ids = sorted({row.ticket.day_id for row in own_rows})
+        full_rows = ticket_repo.list_tickets_for_days(session, concerned_day_ids)
+        positions = _positions_for_rows(full_rows)
+        visible_rows = own_rows
+    else:
+        if active_day_id is None:
+            return []
+        day_rows = ticket_repo.list_tickets_for_day(session, active_day_id)
+        positions = _positions_for_rows(day_rows)
+        visible_rows = [
+            row for row in day_rows if ticket_repo.is_visible_to(row.ticket, viewer)
+        ]
+
+    return [
+        _to_ticket_public(row, patients_ahead=positions.get(row.ticket.id))
+        for row in visible_rows
+    ]
+
+
 def get_bootstrap(session: Session, viewer: User) -> BootstrapResponse:
     days = ticket_repo.list_days_ordered(session)
     open_day = next((day for day in days if day.status == "OUVERTE"), None)
@@ -218,37 +253,7 @@ def get_bootstrap(session: Session, viewer: User) -> BootstrapResponse:
         _to_day_public(day, stats_by_day.get(day.id, DayStats())) for day in days
     ]
 
-    # Tickets payload:
-    # - PATIENT: all their own tickets across all days (history), but patientsAhead
-    #   must be computed on the full queue of each concerned (day, doctor).
-    # - SECRETARY/DOCTOR: tickets of the open day (by visibility).
-    if viewer.role == "PATIENT":
-        if viewer.patient_id is None:
-            visible_rows: list[ticket_repo.TicketRow] = []
-            positions: dict[uuid.UUID, int | None] = {}
-        else:
-            own_rows = ticket_repo.list_patient_tickets_all_days(
-                session, viewer.patient_id
-            )
-            concerned_day_ids = sorted({row.ticket.day_id for row in own_rows})
-            full_rows = ticket_repo.list_tickets_for_days(session, concerned_day_ids)
-            positions = _positions_for_rows(full_rows)
-            visible_rows = own_rows
-    else:
-        if active_day_id is None:
-            visible_rows = []
-            positions = {}
-        else:
-            day_rows = ticket_repo.list_tickets_for_day(session, active_day_id)
-            positions = _positions_for_rows(day_rows)
-            visible_rows = [
-                row for row in day_rows if ticket_repo.is_visible_to(row.ticket, viewer)
-            ]
-
-    tickets = [
-        _to_ticket_public(row, patients_ahead=positions.get(row.ticket.id))
-        for row in visible_rows
-    ]
+    tickets = _bootstrap_tickets(session, viewer, active_day_id=active_day_id)
 
     return BootstrapResponse(
         clinic=CLINIC,
@@ -260,3 +265,108 @@ def get_bootstrap(session: Session, viewer: User) -> BootstrapResponse:
         tickets=tickets,
         server_time=_server_time(),
     )
+
+
+def _is_constraint(exc: IntegrityError, name: str) -> bool:
+    diag = getattr(exc.orig, "diag", None)
+    constraint = getattr(diag, "constraint_name", None)
+    if constraint == name:
+        return True
+    primary = getattr(exc, "orig", None)
+    if primary is not None and name in str(primary):
+        return True
+    return name in str(exc)
+
+
+def create_ticket(
+    session: Session, viewer: User, payload: TicketCreate
+) -> TicketCreateResponse:
+    if viewer.role == "DOCTOR":
+        raise AppError(status_code=403, detail="FORBIDDEN")
+    if viewer.role not in {"SECRETARY", "PATIENT"}:
+        raise AppError(status_code=403, detail="FORBIDDEN")
+
+    # Resolve patient (role rules).
+    if viewer.role == "PATIENT":
+        if viewer.patient_id is None:
+            raise AppError(status_code=403, detail="FORBIDDEN")
+        if payload.patient_id is not None and payload.patient_id != viewer.patient_id:
+            raise AppError(status_code=403, detail="FORBIDDEN")
+        if payload.reason_key == "URGENCE":
+            raise AppError(status_code=403, detail="FORBIDDEN")
+        patient_id = viewer.patient_id
+    else:
+        # SECRETARY
+        if payload.patient_id is None:
+            raise AppError(status_code=404, detail="NOT_FOUND")
+        patient_id = payload.patient_id
+        patient = ticket_repo.get_patient_by_id(session, patient_id)
+        if patient is None:
+            raise AppError(status_code=404, detail="NOT_FOUND")
+
+    doctor = ticket_repo.get_doctor_by_id(session, payload.doctor_id)
+    if doctor is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+
+    # specialty is derived from doctor (payload.specialty_id accepted but ignored).
+
+    # Lock open day to serialize global sequence allocation.
+    day = ticket_repo.get_open_day_for_update(session)
+    if day is None:
+        raise AppError(status_code=409, detail="DAY_NOT_OPEN")
+
+    if ticket_repo.has_active_ticket_for_patient_day(
+        session, day_id=day.id, patient_id=patient_id
+    ):
+        raise AppError(status_code=409, detail="TICKET_ALREADY_ACTIVE")
+
+    # GLOBAL sequence across all days, floor 2401.
+    max_seq = ticket_repo.get_max_sequence_global(session)
+    next_sequence = max(SEQUENCE_FLOOR, max_seq + 1)
+
+    ticket = Ticket(
+        day_id=day.id,
+        patient_id=patient_id,
+        doctor_id=doctor.id,
+        specialty_id=doctor.specialty_id,
+        reason_key=payload.reason_key,
+        status="EN_ATTENTE",
+        delay_minutes=0,
+        sequence=next_sequence,
+    )
+    ticket_repo.add_ticket(session, ticket)
+
+    try:
+        session.flush()  # materialize generated number/is_emergency
+    except IntegrityError as exc:
+        session.rollback()
+        if _is_constraint(exc, ACTIVE_TICKET_CONSTRAINT):
+            raise AppError(status_code=409, detail="TICKET_ALREADY_ACTIVE") from exc
+        if _is_constraint(exc, DAY_SEQUENCE_CONSTRAINT):
+            # extremely unlikely given day lock; surface as conflict
+            raise AppError(status_code=409, detail="TICKET_ALREADY_ACTIVE") from exc
+        raise
+
+    created_row = ticket_repo.get_ticket_row_by_id(session, ticket.id)
+    if created_row is None:  # pragma: no cover - defensive
+        session.rollback()
+        raise AppError(status_code=500, detail="INTERNAL_ERROR")
+
+    # Position for the created ticket: compute on full day queue.
+    day_rows = ticket_repo.list_tickets_for_day(session, day.id)
+    positions = _positions_for_rows(day_rows)
+    created_public = _to_ticket_public(
+        created_row, patients_ahead=positions.get(ticket.id)
+    )
+
+    tickets = _bootstrap_tickets(session, viewer, active_day_id=day.id)
+
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if _is_constraint(exc, ACTIVE_TICKET_CONSTRAINT):
+            raise AppError(status_code=409, detail="TICKET_ALREADY_ACTIVE") from exc
+        raise
+
+    return TicketCreateResponse(ticket=created_public, tickets=tickets)

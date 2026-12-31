@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -102,3 +103,21 @@ class BootstrapResponse(BaseModel):
     active_day_id: uuid.UUID | None
     tickets: list[TicketPublic]
     server_time: datetime
+
+
+class TicketCreate(CamelModel):
+    """Payload for POST /tickets. specialtyId is accepted but ignored."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    doctor_id: uuid.UUID
+    reason_key: Literal["CONTROLE", "CONSULTATION", "URGENCE"]
+    patient_id: uuid.UUID | None = None
+    specialty_id: uuid.UUID | None = None  # accepted from frontend, ignored by service
+
+
+class TicketCreateResponse(BaseModel):
+    """Top-level keys match frontend contract: {ticket, tickets}."""
+
+    ticket: TicketPublic
+    tickets: list[TicketPublic]

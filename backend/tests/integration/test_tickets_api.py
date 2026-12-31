@@ -310,3 +310,239 @@ def test_patients_ahead_computed_on_full_queue_even_when_filtered(
     # patient sees only own ticket but patientsAhead reflects full queue
     assert body["tickets"][0]["id"] == str(mine.id)
     assert body["tickets"][0]["patientsAhead"] == 1
+
+
+def test_post_ticket_requires_auth(client: TestClient) -> None:
+    response = client.post("/tickets", json={})
+    assert response.status_code == 401
+
+
+def test_patient_can_create_ticket_for_self_sequence_global_and_specialty_from_doctor(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    # previous day has a ticket with a high global sequence
+    prev_day = _create_day(db_session, status="FERMEE", day_date=_free_date(db_session))
+    patient_user, doctor, specialty, patient = _get_demo(db_session)
+    _add_ticket(
+        db_session,
+        day_id=prev_day.id,
+        sequence=2450,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="TERMINE",
+    )
+    open_day = _create_day(
+        db_session, status="OUVERTE", day_date=_free_date(db_session)
+    )
+
+    other_specialty = Specialty(
+        code=f"XX{uuid.uuid4().hex[:4]}",
+        name_fr="Autre",
+        name_ar="اخرى",
+        default_reason="CONSULTATION",
+        default_duration_minutes=30,
+    )
+    db_session.add(other_specialty)
+    db_session.flush()
+
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["PATIENT"],
+        json={
+            "doctorId": str(doctor.id),
+            "reasonKey": "CONTROLE",
+            # wrong specialtyId sent by frontend: must be accepted and ignored
+            "specialtyId": str(other_specialty.id),
+        },
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert set(body.keys()) == {"ticket", "tickets"}
+    ticket = body["ticket"]
+    # global sequence continues after previous day's last number
+    assert ticket["sequence"] == 2451
+    assert ticket["number"] == "MQ-2451"
+    # specialty derived from doctor, not from payload
+    assert ticket["specialtyId"] == str(doctor.specialty_id)
+    assert ticket["specialtyId"] == str(specialty.id)
+    assert ticket["specialtyId"] != str(other_specialty.id)
+    assert ticket["patientId"] == str(patient.id)
+    assert ticket["reasonKey"] == "CONTROLE"
+    assert ticket["isEmergency"] is False
+    assert ticket["status"] == "EN_ATTENTE"
+    # response tickets follow bootstrap visibility (patient sees own history)
+    day_ids = {t["dayId"] for t in body["tickets"]}
+    assert str(prev_day.id) in day_ids
+    assert str(open_day.id) in day_ids
+    assert all(t["patientId"] == str(patient.id) for t in body["tickets"])
+
+
+def test_secretary_can_create_urgence_for_existing_patient(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    open_day = _create_day(
+        db_session, status="OUVERTE", day_date=_free_date(db_session)
+    )
+    _, doctor, specialty, patient = _get_demo(db_session)
+
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(patient.id),
+            "reasonKey": "URGENCE",
+        },
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["ticket"]["isEmergency"] is True
+    assert body["ticket"]["reasonKey"] == "URGENCE"
+    assert body["ticket"]["specialtyId"] == str(doctor.specialty_id)
+    # secretary gets open-day queue visibility
+    assert any(t["id"] == body["ticket"]["id"] for t in body["tickets"])
+    assert str(open_day.id) == body["ticket"]["dayId"]
+
+
+def test_post_ticket_rejects_doctor_role(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, _, patient = _get_demo(db_session)
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["DOCTOR"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(patient.id),
+            "reasonKey": "CONSULTATION",
+        },
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_post_ticket_rejects_patient_urgence(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, _, _ = _get_demo(db_session)
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["PATIENT"],
+        json={"doctorId": str(doctor.id), "reasonKey": "URGENCE"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_post_ticket_rejects_patient_creating_for_other_patient(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, _, _ = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["PATIENT"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(other.id),
+            "reasonKey": "CONSULTATION",
+        },
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_post_ticket_secretary_missing_or_unknown_patient(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, _, _ = _get_demo(db_session)
+
+    missing = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={"doctorId": str(doctor.id), "reasonKey": "CONSULTATION"},
+    )
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "NOT_FOUND"}
+
+    unknown = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(uuid.uuid4()),
+            "reasonKey": "CONSULTATION",
+        },
+    )
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "NOT_FOUND"}
+
+
+def test_post_ticket_rejects_unknown_doctor(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor_demo, _, patient = _get_demo(db_session)
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={
+            "doctorId": str(uuid.uuid4()),
+            "patientId": str(patient.id),
+            "reasonKey": "CONSULTATION",
+        },
+    )
+    assert response.status_code == 404
+    assert response.json() == {"detail": "NOT_FOUND"}
+
+
+def test_post_ticket_rejects_when_no_open_day(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="FERMEE", day_date=_free_date(db_session))
+    _, doctor, _, patient = _get_demo(db_session)
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(patient.id),
+            "reasonKey": "CONSULTATION",
+        },
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "DAY_NOT_OPEN"}
+
+
+def test_post_ticket_rejects_when_patient_already_has_active_ticket(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.post(
+        "/tickets",
+        headers=demo_tokens["PATIENT"],
+        json={"doctorId": str(doctor.id), "reasonKey": "CONSULTATION"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "TICKET_ALREADY_ACTIVE"}

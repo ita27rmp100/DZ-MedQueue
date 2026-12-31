@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import Select, false, select
+from sqlalchemy import Select, false, func, select
 from sqlalchemy.orm import Session
 
 from app.models import ConsultationDay, Doctor, Patient, Specialty, Ticket, User
@@ -73,6 +73,15 @@ def get_open_day(session: Session) -> ConsultationDay | None:
     )
 
 
+def get_open_day_for_update(session: Session) -> ConsultationDay | None:
+    """Lock the open day row to serialize sequence allocation."""
+    return session.scalar(
+        select(ConsultationDay)
+        .where(ConsultationDay.status == "OUVERTE")
+        .with_for_update()
+    )
+
+
 def get_day_by_id(session: Session, day_id: uuid.UUID) -> ConsultationDay | None:
     return session.get(ConsultationDay, day_id)
 
@@ -97,6 +106,36 @@ def list_patients(session: Session) -> list[Patient]:
     return list(
         session.scalars(select(Patient).order_by(Patient.full_name.asc())).all()
     )
+
+
+def get_doctor_by_id(session: Session, doctor_id: uuid.UUID) -> Doctor | None:
+    return session.get(Doctor, doctor_id)
+
+
+def get_patient_by_id(session: Session, patient_id: uuid.UUID) -> Patient | None:
+    return session.get(Patient, patient_id)
+
+
+def get_max_sequence_global(session: Session) -> int:
+    """Global max sequence across all tickets (all days)."""
+    value = session.scalar(select(func.max(Ticket.sequence)))
+    return int(value or 0)
+
+
+def has_active_ticket_for_patient_day(
+    session: Session, *, day_id: uuid.UUID, patient_id: uuid.UUID
+) -> bool:
+    stmt = select(Ticket.id).where(
+        Ticket.day_id == day_id,
+        Ticket.patient_id == patient_id,
+        Ticket.status.in_(("EN_ATTENTE", "APPELE", "EN_CONSULTATION")),
+    )
+    return session.scalar(stmt) is not None
+
+
+def add_ticket(session: Session, ticket: Ticket) -> Ticket:
+    session.add(ticket)
+    return ticket
 
 
 def list_tickets_for_day(session: Session, day_id: uuid.UUID) -> list[TicketRow]:
@@ -133,6 +172,14 @@ def list_patient_tickets_all_days(
         .order_by(Ticket.created_at.desc(), Ticket.sequence.desc())
     )
     return _rows(session.execute(statement).all())
+
+
+def get_ticket_row_by_id(session: Session, ticket_id: uuid.UUID) -> TicketRow | None:
+    statement = _ticket_select().where(Ticket.id == ticket_id)
+    result = session.execute(statement).first()
+    if result is None:
+        return None
+    return _rows([result])[0]
 
 
 def is_visible_to(ticket: Ticket, viewer: User) -> bool:

@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter
 
 from app.api.dependencies import CurrentUser, SessionDep
-from app.schemas.ticket import TicketListResponse
+from app.schemas.ticket import TicketCreate, TicketCreateResponse, TicketListResponse
 from app.services import ticket_service
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
@@ -24,3 +24,10 @@ def list_tickets(
     return ticket_service.list_tickets(
         session, user, day_id=day_id, status=status, search=search
     )
+
+
+@router.post("", response_model=TicketCreateResponse, status_code=201)
+def create_ticket(
+    user: CurrentUser, session: SessionDep, payload: TicketCreate
+) -> TicketCreateResponse:
+    return ticket_service.create_ticket(session, user, payload)
