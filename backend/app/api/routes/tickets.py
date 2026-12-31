@@ -1,0 +1,26 @@
+"""Ticket endpoints: thin HTTP layer over ticket_service."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter
+
+from app.api.dependencies import CurrentUser, SessionDep
+from app.schemas.ticket import TicketListResponse
+from app.services import ticket_service
+
+router = APIRouter(prefix="/tickets", tags=["tickets"])
+
+
+@router.get("", response_model=TicketListResponse)
+def list_tickets(
+    user: CurrentUser,
+    session: SessionDep,
+    day_id: uuid.UUID | None = None,
+    status: str | None = None,
+    search: str | None = None,
+) -> TicketListResponse:
+    return ticket_service.list_tickets(
+        session, user, day_id=day_id, status=status, search=search
+    )

@@ -1,0 +1,312 @@
+"""Integration tests for /tickets on the real test database.
+
+All data is created inside db_session's rollback-only transaction.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.models import ConsultationDay, Doctor, Patient, Specialty, Ticket, User
+from app.repositories import user_repository
+from scripts import seed
+
+pytestmark = pytest.mark.usefixtures("real_test_database_url", "isolated_days")
+
+
+@pytest.fixture
+def isolated_days(db_session: Session) -> None:
+    db_session.execute(
+        update(ConsultationDay)
+        .where(ConsultationDay.status == "OUVERTE")
+        .values(status="FERMEE", closed_at=func.now())
+    )
+    db_session.flush()
+
+
+@pytest.fixture
+def demo_tokens(client: TestClient, db_session: Session) -> dict[str, dict[str, str]]:
+    seed.seed_database(db_session)
+    tokens: dict[str, dict[str, str]] = {}
+    for account in seed.DEMO_ACCOUNTS:
+        response = client.post(
+            "/auth/login", json={"email": account.email, "password": account.password}
+        )
+        assert response.status_code == 200
+        tokens[account.role] = {
+            "Authorization": f"Bearer {response.json()['access_token']}"
+        }
+    return tokens
+
+
+def _free_date(db_session: Session) -> date:
+    taken = set(db_session.scalars(select(ConsultationDay.date)).all())
+    candidate = date(2099, 1, 1)
+    while candidate in taken:
+        candidate += timedelta(days=1)
+    return candidate
+
+
+def _create_day(
+    db_session: Session, *, status: str, day_date: date | None = None
+) -> ConsultationDay:
+    target = day_date or _free_date(db_session)
+    day = ConsultationDay(
+        date=target,
+        status=status,
+        opened_at=datetime.now(UTC) if status in {"OUVERTE", "FERMEE"} else None,
+        closed_at=datetime.now(UTC) if status == "FERMEE" else None,
+    )
+    db_session.add(day)
+    db_session.flush()
+    return day
+
+
+def _get_demo(db_session: Session) -> tuple[User, Doctor, Specialty, Patient]:
+    patient_user = user_repository.get_by_email_lower(db_session, "patient@medqueue.dz")
+    doctor = db_session.scalar(
+        select(Doctor).where(Doctor.full_name == "Dr. Amine Benali")
+    )
+    specialty = db_session.scalar(select(Specialty).where(Specialty.code == "MG"))
+    assert patient_user is not None and patient_user.patient_id is not None
+    assert doctor is not None and specialty is not None
+    patient = db_session.get(Patient, patient_user.patient_id)
+    assert patient is not None
+    return patient_user, doctor, specialty, patient
+
+
+def _add_ticket(
+    db_session: Session,
+    *,
+    day_id: uuid.UUID,
+    sequence: int,
+    patient_id: uuid.UUID,
+    doctor_id: uuid.UUID,
+    specialty_id: uuid.UUID,
+    status: str,
+    reason_key: str = "CONSULTATION",
+    is_emergency: bool | None = None,
+    created_at: datetime | None = None,
+) -> Ticket:
+    # is_emergency is generated from reason_key in DB; reason_key drives it.
+    if is_emergency and reason_key != "URGENCE":
+        reason_key = "URGENCE"
+    ticket = Ticket(
+        day_id=day_id,
+        sequence=sequence,
+        patient_id=patient_id,
+        doctor_id=doctor_id,
+        specialty_id=specialty_id,
+        status=status,
+        reason_key=reason_key,
+        delay_minutes=0,
+        created_at=created_at or datetime.now(UTC),
+    )
+    db_session.add(ticket)
+    db_session.flush()
+    return ticket
+
+
+def test_get_tickets_requires_auth(client: TestClient) -> None:
+    response = client.get("/tickets")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "UNAUTHORIZED"}
+
+
+def test_get_tickets_returns_open_day_by_default_and_snake_case_keys(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE")
+    patient_user, doctor, specialty, patient = _get_demo(db_session)
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.get("/tickets", headers=demo_tokens["SECRETARY"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {"tickets", "stats", "server_time"}
+    assert body["stats"]["total"] == 1
+    assert body["stats"]["waiting"] == 1
+    assert len(body["tickets"]) == 1
+    ticket = body["tickets"][0]
+    assert ticket["number"] == "MQ-2401"
+    assert ticket["patientName"] == patient.full_name
+    assert ticket["doctorName"] == doctor.full_name
+    assert ticket["estimatedAt"] is None
+    assert ticket["patientsAhead"] == 0
+    assert ticket["estimatedDurationMinutes"] == 20
+
+
+def test_visibility_patient_sees_only_own_tickets(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE")
+    patient_user, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.get("/tickets", headers=demo_tokens["PATIENT"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [t["patientId"] for t in body["tickets"]] == [str(patient.id)]
+    # stats scoped to visible tickets (patient sees only own)
+    assert body["stats"]["total"] == 1
+    assert body["stats"]["waiting"] == 1
+
+
+def test_visibility_doctor_sees_only_his_doctor_tickets(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE")
+    _, doctor_a, specialty, patient = _get_demo(db_session)
+    doctor_b = Doctor(
+        full_name=f"Dr Other {uuid.uuid4().hex[:6]}",
+        specialty_id=specialty.id,
+        room="Salle 9",
+    )
+    other_patient = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(doctor_b)
+    db_session.add(other_patient)
+    db_session.flush()
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor_a.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=other_patient.id,
+        doctor_id=doctor_b.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.get("/tickets", headers=demo_tokens["DOCTOR"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["tickets"]) == 1
+    assert body["tickets"][0]["doctorId"] == str(doctor_a.id)
+    assert body["stats"]["total"] == 1
+
+
+def test_secretary_sees_all_and_stats_before_filters(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE")
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name="Autre Patient", phone="")
+    db_session.add(other)
+    db_session.flush()
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="TERMINE",
+    )
+
+    response = client.get(
+        "/tickets", params={"status": "EN_ATTENTE"}, headers=demo_tokens["SECRETARY"]
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["tickets"]) == 1
+    assert body["tickets"][0]["status"] == "EN_ATTENTE"
+    # stats computed before status/search filters
+    assert body["stats"]["total"] == 2
+    assert body["stats"]["waiting"] == 1
+    assert body["stats"]["completed"] == 1
+
+
+def test_patients_ahead_computed_on_full_queue_even_when_filtered(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE")
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name="Autre Visible", phone="")
+    db_session.add(other)
+    db_session.flush()
+    t0 = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    # other patient is ahead in queue
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        created_at=t0,
+    )
+    mine = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        created_at=t0 + timedelta(minutes=1),
+    )
+
+    response = client.get("/tickets", headers=demo_tokens["PATIENT"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["tickets"]) == 1
+    # patient sees only own ticket but patientsAhead reflects full queue
+    assert body["tickets"][0]["id"] == str(mine.id)
+    assert body["tickets"][0]["patientsAhead"] == 1
