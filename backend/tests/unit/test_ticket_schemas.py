@@ -205,3 +205,24 @@ def test_ticket_status_update_rejects_invalid_status() -> None:
 
     with pytest.raises(ValidationError):
         TicketStatusUpdate.model_validate({"status": "EN_ATTENTE"})
+
+
+def test_ticket_delay_update_accepts_snake_case_total() -> None:
+    from app.schemas.ticket import TicketDelayUpdate
+
+    payload = TicketDelayUpdate.model_validate({"delay_minutes": 15})
+    assert payload.delay_minutes == 15
+
+
+def test_ticket_delay_update_rejects_out_of_range_and_extra() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schemas.ticket import TicketDelayUpdate
+
+    with pytest.raises(ValidationError):
+        TicketDelayUpdate.model_validate({"delay_minutes": -1})
+    with pytest.raises(ValidationError):
+        TicketDelayUpdate.model_validate({"delay_minutes": 121})
+    with pytest.raises(ValidationError):
+        TicketDelayUpdate.model_validate({"delay_minutes": 10, "delayMinutes": 10})

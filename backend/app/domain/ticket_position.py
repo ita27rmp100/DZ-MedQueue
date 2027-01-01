@@ -9,6 +9,14 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
+
+
+class _QueueOrderFields(Protocol):
+    is_emergency: bool
+    created_at: datetime
+    sequence: int
+
 
 WAITING_STATUS = "EN_ATTENTE"
 CALLED_STATUS = "APPELE"
@@ -28,9 +36,17 @@ class QueueTicket:
     sequence: int
 
 
-def _waiting_order(ticket: QueueTicket) -> tuple[bool, datetime, int]:
+def waiting_order_key(
+    ticket: _QueueOrderFields,
+) -> tuple[bool, datetime, int]:
+    """Sort key for the waiting queue (emergencies first, then arrival, then seq)."""
+
     # emergencies first (is_emergency True -> False sorts before True)
     return (not ticket.is_emergency, ticket.created_at, ticket.sequence)
+
+
+def _waiting_order(ticket: QueueTicket) -> tuple[bool, datetime, int]:
+    return waiting_order_key(ticket)
 
 
 def compute_patients_ahead(

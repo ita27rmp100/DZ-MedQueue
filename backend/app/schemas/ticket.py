@@ -6,17 +6,10 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.auth import CamelModel
 from app.schemas.consultation_day import DayPublic, DayStats
-
-# Static duration by reason (card #24 will compute cascade estimates).
-DURATION_MINUTES_BY_REASON = {
-    "CONTROLE": 10,
-    "CONSULTATION": 20,
-    "URGENCE": 10,
-}
 
 
 class ClinicPublic(BaseModel):
@@ -125,6 +118,14 @@ class TicketCreateResponse(BaseModel):
 
 class TicketStatusUpdate(CamelModel):
     status: Literal["APPELE", "EN_CONSULTATION", "TERMINE", "ABSENT"]
+
+
+class TicketDelayUpdate(BaseModel):
+    """Body for PATCH /tickets/{id}/delay (snake_case, total replacement)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    delay_minutes: int = Field(ge=0, le=120)
 
 
 class TicketMutationResponse(BaseModel):

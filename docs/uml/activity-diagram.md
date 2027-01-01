@@ -1,69 +1,91 @@
-# DZ-MedQueue — Diagramme d'activité : recalcul en cascade des heures estimées
+﻿# DZ-MedQueue â€” Diagramme d'activitÃ© : recalcul en cascade des heures estimÃ©es
 
-> **Statut** : conception. L'algorithme suit `class-diagram.md` §6 (« Stocké vs calculé »), qui est la référence du backend. Il n'est pas encore implémenté côté API (carte #24). Le frontend contient une version simplifiée qui **diffère** de cette référence : voir §4.
+> **Statut** : implÃ©mentÃ© (cartes #24.1-#24.3). L'algorithme est une fonction pure `compute_queue_estimates(...)` dans `backend/app/domain/queue_estimation.py` (testÃ©e unitairement), branchÃ©e par `ticket_service` dans `GET /tickets`, `GET /bootstrap`, `POST /tickets`, `PATCH /tickets/{id}/status` et `PATCH /tickets/{id}/delay`. Le calcul est fait sur la file complÃ¨te par (journÃ©e, mÃ©decin), mÃªme quand l'appelant ne voit qu'un sous-ensemble de tickets. `now` est injectÃ© (horloge serveur).
 
-C'est la contrainte métier la plus complexe du projet (contrainte i du cahier des charges) : chaque motif a une durée standard, les urgences passent en tête, et si un patient est marqué absent ou prend du retard, l'heure estimée de tous les suivants est recalculée.
+C'est la contrainte mÃ©tier la plus complexe du projet (contrainte i du cahier des charges) : chaque motif a une durÃ©e standard, les urgences passent en tÃªte, et si un patient est marquÃ© absent ou prend du retard, l'heure estimÃ©e de tous les suivants est recalculÃ©e.
 
 ## 1. Principe
 
-L'heure estimée n'est **pas stockée** : c'est une fonction pure calculée à chaque lecture, par médecin et par journée. Un ticket absent ou terminé sort de la file ; les tickets suivants avancent donc automatiquement. Un retard (`delay_minutes`) allonge la durée du ticket concerné et décale tous les suivants.
-
-Durées standard : `CONTROLE` = 10 min, `CONSULTATION` = 20 min, `URGENCE` = 10 min et prioritaire.
+- L'heure estimÃ©e n'est **pas stockÃ©e** : c'est une fonction pure calculÃ©e Ã  chaque lecture/mutation qui renvoie la file, par mÃ©decin et par journÃ©e.
+- Un ticket `ABSENT` ou `TERMINE` sort de la file de calcul ; les tickets suivants avancent donc automatiquement.
+- Un retard (`delay_minutes`, total de remplacement 0..120) allonge la durÃ©e du ticket concernÃ© et dÃ©cale tous les suivants.
+- DurÃ©es standard (source unique domaine) : `CONTROLE` = 10 min, `CONSULTATION` = 20 min, `URGENCE` = 10 min. `estimated_duration_minutes` renvoyÃ© = durÃ©e standard du motif (le retard n'est pas ajoutÃ© Ã  ce champ).
+- JournÃ©e **non ouverte** (`PLANIFIEE`/`FERMEE`, historique) : pas de recalcul live. On renvoie `estimated_at=None`, `estimated_wait_minutes=None`, `queue_progress` statique (`TERMINE=100`, `APPELE/EN_CONSULTATION=0`, `EN_ATTENTE/ABSENT=None`), durÃ©e standard conservÃ©e.
 
 ## 2. Diagramme
 
 ```mermaid
 flowchart TD
-    START(("●"))
-    START --> EVT["Événement qui modifie la file :<br/>ticket créé ou urgence, patient ABSENT,<br/>retard saisi, changement d'état,<br/>ou lecture périodique de la file"]
-    EVT --> LOAD["Charger les tickets du médecin<br/>pour la journée ouverte"]
-    LOAD --> D1{"Un ticket<br/>EN_CONSULTATION ?"}
-    D1 -- oui --> C1["curseur = maintenant + temps restant<br/>de la consultation en cours"]
-    D1 -- non --> C2["curseur = maintenant"]
-    C1 --> D2{"Un ticket<br/>APPELE ?"}
-    C2 --> D2
-    D2 -- oui --> C3["curseur = curseur + durée<br/>du patient appelé"]
-    D2 -- non --> SEL
-    C3 --> SEL["Sélectionner les tickets EN_ATTENTE<br/>(TERMINE et ABSENT sont exclus)"]
-    SEL --> SORT["Trier : urgences d'abord,<br/>puis created_at, puis sequence"]
-    SORT --> D3{"Reste-t-il un ticket<br/>à estimer ?"}
-    D3 -- oui --> NEXT["Prendre le ticket suivant dans l'ordre"]
-    NEXT --> DUR["durée = durée standard du motif + delay_minutes"]
-    DUR --> EST["estimatedAt = curseur<br/>patientsAhead = rang du ticket"]
-    EST --> ADV["curseur = curseur + durée"]
-    ADV --> D3
-    D3 -- non --> OUT["Retourner les estimations de la file"]
-    OUT --> END(("◉"))
+    A([DÃ©clencheur : GET /tickets, GET /bootstrap, POST /tickets, PATCH status ou PATCH delay]) --> B[Charger la file complÃ¨te des tickets de la journÃ©e]
+    B --> C{JournÃ©e OUVERTE ?}
+    C -- Non (PLANIFIEE/FERMEE) --> D[Pas de recalcul live : estimated_at=None, estimated_wait_minutes=None,\nqueue_progress statique, durÃ©e standard conservÃ©e]
+    D --> Z([RÃ©ponse API avec estimations])
+    C -- Oui --> E[Grouper les tickets par mÃ©decin]
+    E --> F[Pour chaque mÃ©decin : sÃ©parer EN_CONSULTATION, APPELE, EN_ATTENTE ; ignorer TERMINE/ABSENT du curseur]
+    F --> G[Calculer le curseur de dÃ©part]
+    G --> G1{Un ticket EN_CONSULTATION ?}
+    G1 -- Oui --> G2["remaining = max(0, consultation_started_at + (durÃ©e standard + delay_minutes) - now)\n(si consultation_started_at manquant : fallback conservateur = durÃ©e totale depuis now)"]
+    G1 -- Non --> G3[remaining consultation = 0]
+    G2 --> H["cursor = now + remaining consultation"]
+    G3 --> H
+    H --> I[Ajouter la durÃ©e totale des tickets APPELE dans l'ordre\ncalled_at asc nulls last, created_at asc, sequence asc]
+    I --> J["estimated_at (APPELE) = heure de dÃ©but estimÃ©e ; estimated_wait_minutes = 0 ; queue_progress = 0"]
+    J --> K[Trier les EN_ATTENTE : URGENCE d'abord, puis created_at asc, puis sequence asc]
+    K --> L{Reste-t-il un ticket EN_ATTENTE ?}
+    L -- Non --> M[Construire les estimations du mÃ©decin]
+    L -- Oui --> N["estimated_at = cursor (heure de dÃ©but estimÃ©e)"]
+    N --> O["estimated_wait_minutes = ceil(max(0, cursor-now) en secondes / 60)"]
+    O --> P["cursor = cursor + (durÃ©e standard du motif + delay_minutes total)"]
+    P --> L
+    M --> Q[EN_CONSULTATION : estimated_at = dÃ©but rÃ©el, wait = 0, progress = 0]
+    Q --> R[TERMINE : wait/estimated_at = None, progress = 100 ; ABSENT : wait/estimated_at/progress = None]
+    R --> S{Autre mÃ©decin ?}
+    S -- Oui --> F
+    S -- Non --> Z
 ```
 
-## 3. Exemple chiffré
+## 3. Exemple chiffrÃ© (valeurs des tests `test_queue_estimation.py`)
 
-Il est 09:00, aucune consultation en cours, aucun patient appelé. Trois tickets en attente :
+Contexte : `now = 2026-06-01T09:00:00Z`, 1 journÃ©e ouverte, 1 mÃ©decin. DurÃ©es : `CONTROLE=10`, `CONSULTATION=20`, `URGENCE=10`.
 
-| Ticket | Motif | Créé à |
-|---|---|---|
-| A | `CONSULTATION` (20 min) | 08:40 |
-| B | `CONTROLE` (10 min) | 08:45 |
-| C | `URGENCE` (10 min) | 08:50 |
+File :
+- `T_done` (`TERMINE`, CONTROLE 10) : exclu du curseur.
+- `T_abs` (`ABSENT`, CONTROLE 10) : exclu du curseur.
+- `T_cons` (`EN_CONSULTATION`, CONSULTATION 20 + delay 5 = 25, `consultation_started_at=08:50`) : fin prÃ©vue `08:50 + 25 = 09:15`, restant `max(0, 09:15-09:00)=15 min` ; `estimated_at=08:50` (dÃ©but rÃ©el), `wait=0`, `progress=0`.
+- `T_called` (`APPELE`, CONTROLE 10 + delay 10 = 20) : commence Ã  `09:15`, finit Ã  `09:35` ; `estimated_at=09:15`, `wait=0`, `progress=0`.
+- `T_wait_U` (`EN_ATTENTE`, URGENCE 10, delay 0, crÃ©Ã© 08:50, `is_emergency=true`) : passe avant les non-urgents.
+- `T_wait_A` (`EN_ATTENTE`, CONSULTATION 20 + delay 15 = 35, crÃ©Ã© 08:45).
+- `T_wait_B` (`EN_ATTENTE`, CONTROLE 10, crÃ©Ã© 08:46).
+- `T_wait_C` (`EN_ATTENTE`, CONTROLE 10, crÃ©Ã© 08:55).
 
-| Situation | Ordre et heures estimées (début) |
-|---|---|
-| Départ | C 09:00, A 09:10, B 09:30 (C passe devant bien qu'arrivé après) |
-| C est marqué `ABSENT` | A 09:00, B 09:20 (les suivants avancent) |
-| En plus, A prend 10 min de retard | A 09:00, B 09:30 (B est décalé de 10 min) |
+Ordre d'attente calculÃ© : `U` (urgence), puis `A`, `B`, `C` (crÃ©ation/sequence). Curseur aprÃ¨s consultation+appelÃ© = `09:35`.
 
-Ces valeurs sont à reprendre comme cas de test de l'estimateur (carte #24) : ils ont été calculés avec une implémentation de référence de l'algorithme ci-dessus.
+| Ticket | Statut | estimated_at (dÃ©but) | estimated_wait_minutes | progress |
+|---|---|---:|---:|---:|
+| T_done | TERMINE | null | null | 100 |
+| T_abs | ABSENT | null | null | null |
+| T_cons | EN_CONSULTATION | 08:50:00Z | 0 | 0 |
+| T_called | APPELE | 09:15:00Z | 0 | 0 |
+| T_wait_U | EN_ATTENTE (urgence) | 09:35:00Z | 35 | null |
+| T_wait_A | EN_ATTENTE | 09:45:00Z | 45 | null |
+| T_wait_B | EN_ATTENTE | 10:20:00Z | 80 | null |
+| T_wait_C | EN_ATTENTE | 10:30:00Z | 90 | null |
 
-## 4. Écarts connus avec le frontend
+Variante (mÃªme situation, `T_wait_A` devient `ABSENT`) : `A` sort du curseur, les suivants avancent.
 
-`frontend/src/utils/queueEstimation.js` est une version de démonstration (mode mock). Elle diffère de la référence sur trois points :
+| Ticket | Statut | estimated_at (dÃ©but) | estimated_wait_minutes |
+|---|---|---:|---:|
+| T_wait_U | EN_ATTENTE (urgence) | 09:35:00Z | 35 |
+| T_wait_A | ABSENT | null | null |
+| T_wait_B | EN_ATTENTE | 09:45:00Z | 45 |
+| T_wait_C | EN_ATTENTE | 09:55:00Z | 55 |
 
-| Point | Référence (`class-diagram.md` §6) | Frontend actuel |
-|---|---|---|
-| Sens de `estimatedAt` | **heure de début** estimée du patient | `curseur + durée` : heure de **fin** de sa consultation |
-| Périmètre du calcul | par couple (journée, médecin) | une seule file pour **tous** les médecins (le filtre ne porte que sur le statut) |
-| Point de départ | `maintenant` + reste de la consultation en cours + durée du patient appelé | `maintenant` seulement (consultation en cours et patient appelé ignorés) |
+RÃ¨gles illustrÃ©es par les tests : dÃ©passement de durÃ©e de consultation clampÃ© Ã  0 (jamais nÃ©gatif) ; arrondi `estimated_wait_minutes` au plafond (`ceil`) ; `consultation_started_at` manquant => repli conservateur sur la durÃ©e totale depuis `now` ; calcul isolÃ© par (journÃ©e, mÃ©decin).
 
-Conséquence : avec le vrai backend, le frontend doit **afficher les valeurs renvoyées par l'API** (`VITE_USE_MOCK_API=false`) et ne pas recalculer. Avant la démonstration, l'équipe doit se mettre d'accord sur le sens de `estimatedAt` (début ou fin) et le libellé affiché à l'écran.
+## 4. OÃ¹ Ã§a vit
 
-Point restant à fixer à l'implémentation : la formule exacte du « temps restant de la consultation en cours » (par exemple durée standard moins temps écoulé, avec un minimum de 0). `class-diagram.md` ne la précise pas.
+- `backend/app/domain/queue_estimation.py` : fonction pure `compute_queue_estimates(tickets, now=...)` + durÃ©es standard (`DURATION_MINUTES_BY_REASON`). Aucune DB/session/HTTP/horloge interne.
+- `backend/app/services/ticket_service.py` : charge la file complÃ¨te du jour (`day_rows`/`full_rows`), calcule positions + estimations en mÃ©moire (pas de N+1), applique la rÃ¨gle "journÃ©e non ouverte => pas de recalcul live", renvoie `TicketPublic`.
+- Endpoints branchÃ©s : `GET /tickets`, `GET /bootstrap`, `POST /tickets`, `PATCH /tickets/{id}/status`, `PATCH /tickets/{id}/delay`.
+- `PATCH /tickets/{id}/delay` (carte #24.3) : met Ã  jour `delay_minutes` (total, 0..120) puis renvoie la file avec estimations recalculÃ©es (voir diagrammes de sÃ©quence/Ã©tats).
+

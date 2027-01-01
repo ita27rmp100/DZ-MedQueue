@@ -146,7 +146,9 @@ def test_bootstrap_shape_and_snake_case_keys(
     assert body["patients"]  # secretary sees patients
     ticket = body["tickets"][0]
     assert ticket["patientsAhead"] == 0
-    assert ticket["estimatedAt"] is None
+    # 24.2: open day, first waiting ticket (no one ahead) starts at server_time.
+    assert ticket["estimatedAt"] == body["server_time"]
+    assert ticket["estimatedWaitMinutes"] == 0
     assert ticket["queueProgress"] is None
 
 
