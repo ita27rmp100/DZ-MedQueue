@@ -11,13 +11,6 @@ from pydantic import BaseModel, ConfigDict
 from app.schemas.auth import CamelModel
 from app.schemas.consultation_day import DayPublic, DayStats
 
-# Static duration by reason (card #24 will compute cascade estimates).
-DURATION_MINUTES_BY_REASON = {
-    "CONTROLE": 10,
-    "CONSULTATION": 20,
-    "URGENCE": 10,
-}
-
 
 class ClinicPublic(BaseModel):
     model_config = ConfigDict(from_attributes=True)

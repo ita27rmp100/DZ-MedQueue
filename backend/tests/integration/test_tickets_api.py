@@ -146,7 +146,10 @@ def test_get_tickets_returns_open_day_by_default_and_snake_case_keys(
     assert ticket["number"] == "MQ-2401"
     assert ticket["patientName"] == patient.full_name
     assert ticket["doctorName"] == doctor.full_name
-    assert ticket["estimatedAt"] is None
+    # 24.2: open day, first waiting ticket (no one ahead) starts at server_time.
+    assert ticket["estimatedAt"] == body["server_time"]
+    assert ticket["estimatedWaitMinutes"] == 0
+    assert ticket["queueProgress"] is None
     assert ticket["patientsAhead"] == 0
     assert ticket["estimatedDurationMinutes"] == 20
 
@@ -807,3 +810,172 @@ def test_patch_ticket_status_consultation_in_progress_409(
 
     assert response.status_code == 409
     assert response.json() == {"detail": "CONSULTATION_IN_PROGRESS"}
+
+
+def test_patient_sees_estimate_accounting_for_other_patients_without_seeing_them(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+    t0 = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    # other patient is ahead (CONSULTATION = 20 min)
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONSULTATION",
+        created_at=t0,
+    )
+    mine = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONTROLE",
+        created_at=t0 + timedelta(minutes=1),
+    )
+
+    response = client.get("/tickets", headers=demo_tokens["PATIENT"])
+
+    assert response.status_code == 200
+    body = response.json()
+    # patient sees only own ticket
+    assert len(body["tickets"]) == 1
+    ticket = body["tickets"][0]
+    assert ticket["id"] == str(mine.id)
+    assert ticket["patientsAhead"] == 1
+    # but estimate accounts for the other patient's 20-min consultation
+    server_time = datetime.fromisoformat(body["server_time"])
+    expected = server_time + timedelta(minutes=20)
+    assert datetime.fromisoformat(ticket["estimatedAt"]) == expected
+    assert ticket["estimatedWaitMinutes"] == 20
+    assert ticket["queueProgress"] is None
+
+
+def test_estimates_change_when_patient_becomes_absent_and_when_urgency_arrives(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+    t0 = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    # other patient is ahead of demo patient (CONSULTATION = 20 min)
+    other_ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONSULTATION",
+        created_at=t0,
+    )
+    _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONTROLE",
+        created_at=t0 + timedelta(minutes=1),
+    )
+
+    r1 = client.get("/tickets", headers=demo_tokens["PATIENT"])
+    assert r1.status_code == 200
+    b1 = r1.json()
+    mine1 = b1["tickets"][0]
+    st1 = datetime.fromisoformat(b1["server_time"])
+    assert datetime.fromisoformat(mine1["estimatedAt"]) == st1 + timedelta(minutes=20)
+    assert mine1["estimatedWaitMinutes"] == 20
+
+    # other patient becomes ABSENT -> demo patient moves up
+    mark = client.patch(
+        f"/tickets/{other_ticket.id}/status",
+        headers=demo_tokens["SECRETARY"],
+        json={"status": "ABSENT"},
+    )
+    assert mark.status_code == 200
+
+    r2 = client.get("/tickets", headers=demo_tokens["PATIENT"])
+    assert r2.status_code == 200
+    b2 = r2.json()
+    mine2 = b2["tickets"][0]
+    st2 = datetime.fromisoformat(b2["server_time"])
+    assert datetime.fromisoformat(mine2["estimatedAt"]) == st2
+    assert mine2["estimatedWaitMinutes"] == 0
+    assert mine2["patientsAhead"] == 0
+
+    # an emergency arrives -> demo patient is pushed back (URGENCE = 10 min)
+    urgent_patient = Patient(full_name=f"Urgent {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(urgent_patient)
+    db_session.flush()
+    created = client.post(
+        "/tickets",
+        headers=demo_tokens["SECRETARY"],
+        json={
+            "doctorId": str(doctor.id),
+            "patientId": str(urgent_patient.id),
+            "reasonKey": "URGENCE",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["ticket"]["isEmergency"] is True
+
+    r3 = client.get("/tickets", headers=demo_tokens["PATIENT"])
+    assert r3.status_code == 200
+    b3 = r3.json()
+    mine3 = b3["tickets"][0]
+    st3 = datetime.fromisoformat(b3["server_time"])
+    # urgency goes first; demo patient's wait includes 10-min urgency
+    assert datetime.fromisoformat(mine3["estimatedAt"]) == st3 + timedelta(minutes=10)
+    assert mine3["estimatedWaitMinutes"] == 10
+    assert mine3["patientsAhead"] == 1
+
+
+def test_closed_day_tickets_have_no_estimated_time(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    closed_day = _create_day(
+        db_session, status="FERMEE", day_date=_free_date(db_session)
+    )
+    _, doctor, specialty, patient = _get_demo(db_session)
+    _add_ticket(
+        db_session,
+        day_id=closed_day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONSULTATION",
+        created_at=datetime(2026, 1, 1, 8, 0, tzinfo=UTC),
+    )
+
+    response = client.get(
+        f"/tickets?day_id={closed_day.id}", headers=demo_tokens["SECRETARY"]
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["tickets"]) == 1
+    ticket = body["tickets"][0]
+    assert ticket["status"] == "EN_ATTENTE"
+    assert ticket["estimatedAt"] is None
+    assert ticket["estimatedWaitMinutes"] is None
+    assert ticket["queueProgress"] is None
+    assert ticket["estimatedDurationMinutes"] == 20
