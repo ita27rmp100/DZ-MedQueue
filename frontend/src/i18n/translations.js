@@ -257,6 +257,13 @@ export const translations = {
       server: 'Une erreur serveur est survenue. Veuillez réessayer.',
       transition: 'Transition de statut interdite par la machine à états.',
       dayNotOpen: 'Aucune journée de consultation ouverte.',
+      ticketAlreadyActive: 'Ce patient a déjà un ticket actif pour cette journée.',
+      consultationInProgress:
+        'Une consultation est déjà en cours. Terminez-la avant de continuer.',
+      dayHasConsultationInProgress:
+        'Impossible de clôturer la journée : une consultation est en cours.',
+      ticketNotDelayable: 'Ce ticket ne peut plus être retardé dans son état actuel.',
+      emailAlreadyExists: 'Un compte existe déjà avec cette adresse e-mail.',
     },
     notFound: {
       title: 'Page introuvable',
@@ -515,6 +522,11 @@ export const translations = {
       server: 'حدث خطأ في الخادم. يرجى إعادة المحاولة.',
       transition: 'انتقال الحالة ممنوع حسب آلة الحالات.',
       dayNotOpen: 'لا يوجد يوم استشارة مفتوح.',
+      ticketAlreadyActive: 'لدى هذا المريض تذكرة نشطة بالفعل في هذا اليوم.',
+      consultationInProgress: 'هناك استشارة قيد التنفيذ بالفعل. يرجى إنهاؤها قبل المتابعة.',
+      dayHasConsultationInProgress: 'لا يمكن إغلاق اليوم لأن هناك استشارة قيد التنفيذ.',
+      ticketNotDelayable: 'لا يمكن تأخير هذه التذكرة في حالتها الحالية.',
+      emailAlreadyExists: 'يوجد حساب بالفعل بهذا البريد الإلكتروني.',
     },
     notFound: {
       title: 'الصفحة غير موجودة',
