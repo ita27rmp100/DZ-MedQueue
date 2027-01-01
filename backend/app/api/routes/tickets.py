@@ -12,6 +12,7 @@ from app.models import User
 from app.schemas.ticket import (
     TicketCreate,
     TicketCreateResponse,
+    TicketDelayUpdate,
     TicketListResponse,
     TicketMutationResponse,
     TicketStatusUpdate,
@@ -50,3 +51,13 @@ def transition_ticket(
     payload: TicketStatusUpdate,
 ) -> TicketMutationResponse:
     return ticket_service.transition_ticket(session, user, ticket_id, payload)
+
+
+@router.patch("/{ticket_id}/delay", response_model=TicketMutationResponse)
+def update_ticket_delay(
+    ticket_id: uuid.UUID,
+    user: StaffUser,
+    session: SessionDep,
+    payload: TicketDelayUpdate,
+) -> TicketMutationResponse:
+    return ticket_service.update_ticket_delay(session, user, ticket_id, payload)

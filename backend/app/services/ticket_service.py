@@ -27,6 +27,7 @@ from app.schemas.ticket import (
     SpecialtyPublic,
     TicketCreate,
     TicketCreateResponse,
+    TicketDelayUpdate,
     TicketListResponse,
     TicketMutationResponse,
     TicketPublic,
@@ -52,6 +53,8 @@ STATUS_TO_STAT_FIELD = {
     "TERMINE": "completed",
     "ABSENT": "absent",
 }
+
+DELAYABLE_STATUSES = {"EN_ATTENTE", "APPELE", "EN_CONSULTATION"}
 
 
 def _server_time() -> datetime:
@@ -549,6 +552,84 @@ def transition_ticket(
         session.rollback()
         if _is_constraint(exc, ONE_CONSULTATION_CONSTRAINT):
             raise AppError(status_code=409, detail="CONSULTATION_IN_PROGRESS") from exc
+        raise
+
+    return TicketMutationResponse(ticket=updated_public, tickets=tickets)
+
+
+def update_ticket_delay(
+    session: Session,
+    viewer: User,
+    ticket_id: uuid.UUID,
+    payload: TicketDelayUpdate,
+) -> TicketMutationResponse:
+    # Lightweight lookup (day_id only) so we know which day to lock first.
+    day_id = ticket_repo.get_ticket_day_id(session, ticket_id)
+    if day_id is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+
+    # Lock day first, then ticket (same pattern as status transition).
+    day = day_repo.get_by_id_for_update(session, day_id)
+    if day is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+    if day.status != "OUVERTE":
+        raise AppError(status_code=409, detail="DAY_NOT_OPEN")
+
+    ticket = ticket_repo.get_ticket_by_id_for_update(session, ticket_id)
+    if ticket is None:
+        raise AppError(status_code=404, detail="NOT_FOUND")
+
+    if viewer.role == "DOCTOR":
+        if (
+            viewer.doctor_id is None
+            or ticket.doctor_id is None
+            or viewer.doctor_id != ticket.doctor_id
+        ):
+            raise AppError(status_code=403, detail="FORBIDDEN")
+    elif viewer.role != "SECRETARY":
+        # Defensive: route already restricts to SECRETARY/DOCTOR.
+        raise AppError(status_code=403, detail="FORBIDDEN")
+
+    if ticket.status not in DELAYABLE_STATUSES:
+        raise AppError(status_code=409, detail="TICKET_NOT_DELAYABLE")
+
+    ticket.delay_minutes = payload.delay_minutes
+
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise
+
+    updated_row = ticket_repo.get_ticket_row_by_id(session, ticket.id)
+    if updated_row is None:  # pragma: no cover - defensive
+        session.rollback()
+        raise AppError(status_code=500, detail="INTERNAL_ERROR")
+
+    now = _server_time()
+    day_rows = ticket_repo.list_tickets_for_day(session, day.id)
+    positions = _positions_for_rows(day_rows)
+    estimates = _estimates_for_rows(
+        day_rows, now=now, day_status_by_id={day.id: day.status}
+    )
+    updated_public = _to_ticket_public(
+        updated_row,
+        patients_ahead=positions.get(ticket.id),
+        estimate=estimates[ticket.id],
+    )
+
+    tickets = _bootstrap_tickets(
+        session,
+        viewer,
+        active_day_id=day.id,
+        day_status_by_id={day.id: day.status},
+        now=now,
+    )
+
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
         raise
 
     return TicketMutationResponse(ticket=updated_public, tickets=tickets)

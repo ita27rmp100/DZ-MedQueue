@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.auth import CamelModel
 from app.schemas.consultation_day import DayPublic, DayStats
@@ -118,6 +118,14 @@ class TicketCreateResponse(BaseModel):
 
 class TicketStatusUpdate(CamelModel):
     status: Literal["APPELE", "EN_CONSULTATION", "TERMINE", "ABSENT"]
+
+
+class TicketDelayUpdate(BaseModel):
+    """Body for PATCH /tickets/{id}/delay (snake_case, total replacement)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    delay_minutes: int = Field(ge=0, le=120)
 
 
 class TicketMutationResponse(BaseModel):

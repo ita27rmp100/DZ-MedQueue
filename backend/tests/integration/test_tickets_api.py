@@ -979,3 +979,256 @@ def test_closed_day_tickets_have_no_estimated_time(
     assert ticket["estimatedWaitMinutes"] is None
     assert ticket["queueProgress"] is None
     assert ticket["estimatedDurationMinutes"] == 20
+
+
+def test_patch_ticket_delay_requires_auth(client: TestClient) -> None:
+    response = client.patch(f"/tickets/{uuid.uuid4()}/delay", json={"delay_minutes": 5})
+    assert response.status_code == 401
+
+
+def test_patch_ticket_delay_rejects_patient_before_ticket_read(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    response = client.patch(
+        f"/tickets/{uuid.uuid4()}/delay",
+        headers=demo_tokens["PATIENT"],
+        json={"delay_minutes": 5},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_patch_ticket_delay_unknown_ticket_404(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    response = client.patch(
+        f"/tickets/{uuid.uuid4()}/delay",
+        headers=demo_tokens["SECRETARY"],
+        json={"delay_minutes": 5},
+    )
+    assert response.status_code == 404
+    assert response.json() == {"detail": "NOT_FOUND"}
+
+
+def test_patch_ticket_delay_day_not_open_409(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="FERMEE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/delay",
+        headers=demo_tokens["SECRETARY"],
+        json={"delay_minutes": 10},
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "DAY_NOT_OPEN"}
+
+
+def test_patch_ticket_delay_forbidden_when_doctor_not_owner(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, _doctor_a, specialty, patient = _get_demo(db_session)
+    other_doctor = Doctor(
+        full_name=f"Dr Other {uuid.uuid4().hex[:6]}",
+        specialty_id=specialty.id,
+        room="Salle 9",
+    )
+    db_session.add(other_doctor)
+    db_session.flush()
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=other_doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/delay",
+        headers=demo_tokens["DOCTOR"],  # doctor_a, not owner
+        json={"delay_minutes": 10},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "FORBIDDEN"}
+
+
+def test_patch_ticket_delay_not_delayable_409(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="TERMINE",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/delay",
+        headers=demo_tokens["SECRETARY"],
+        json={"delay_minutes": 10},
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "TICKET_NOT_DELAYABLE"}
+
+
+def test_patch_ticket_delay_rejects_out_of_range_and_bad_body(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+    )
+
+    for body in ({"delay_minutes": -1}, {"delay_minutes": 121}, {"delayMinutes": 10}):
+        response = client.patch(
+            f"/tickets/{ticket.id}/delay",
+            headers=demo_tokens["SECRETARY"],
+            json=body,
+        )
+        assert response.status_code == 422, body
+
+
+def test_patch_ticket_delay_shifts_following_patients_and_is_total(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    other = Patient(full_name=f"Autre {uuid.uuid4().hex[:6]}", phone="")
+    db_session.add(other)
+    db_session.flush()
+    t0 = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    # A (patient) is ahead, CONTROLE = 10 min. B (other) is behind.
+    a = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONTROLE",
+        created_at=t0,
+    )
+    b = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2402,
+        patient_id=other.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_ATTENTE",
+        reason_key="CONSULTATION",
+        created_at=t0 + timedelta(minutes=1),
+    )
+
+    before = client.get("/tickets", headers=demo_tokens["SECRETARY"])
+    assert before.status_code == 200
+    body_before = before.json()
+    b_before = next(t for t in body_before["tickets"] if t["id"] == str(b.id))
+    st_before = datetime.fromisoformat(body_before["server_time"])
+    # no delay: B starts after A's 10-min CONTROLE
+    assert datetime.fromisoformat(b_before["estimatedAt"]) == st_before + timedelta(
+        minutes=10
+    )
+
+    # set delay to 10 (total)
+    r1 = client.patch(
+        f"/tickets/{a.id}/delay",
+        headers=demo_tokens["SECRETARY"],
+        json={"delay_minutes": 10},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert set(body1.keys()) == {"ticket", "tickets"}
+    assert body1["ticket"]["id"] == str(a.id)
+    assert body1["ticket"]["delayMinutes"] == 10
+    next(t for t in body1["tickets"] if t["id"] == str(b.id))
+    datetime.fromisoformat(
+        client.get("/tickets", headers=demo_tokens["SECRETARY"]).json()["server_time"]
+    )
+    # re-read via GET for stable server_time comparison
+    after1 = client.get("/tickets", headers=demo_tokens["SECRETARY"])
+    assert after1.status_code == 200
+    ab1 = after1.json()
+    b_after1 = next(t for t in ab1["tickets"] if t["id"] == str(b.id))
+    st_after1 = datetime.fromisoformat(ab1["server_time"])
+    # A now takes 10 (base) + 10 (delay) = 20 min
+    assert datetime.fromisoformat(b_after1["estimatedAt"]) == st_after1 + timedelta(
+        minutes=20
+    )
+    a_after1 = next(t for t in ab1["tickets"] if t["id"] == str(a.id))
+    assert a_after1["delayMinutes"] == 10
+
+    # set delay to 20 (TOTAL replacement, not +20)
+    r2 = client.patch(
+        f"/tickets/{a.id}/delay",
+        headers=demo_tokens["SECRETARY"],
+        json={"delay_minutes": 20},
+    )
+    assert r2.status_code == 200
+    body2 = r2.json()
+    assert body2["ticket"]["delayMinutes"] == 20
+
+    after2 = client.get("/tickets", headers=demo_tokens["SECRETARY"])
+    assert after2.status_code == 200
+    ab2 = after2.json()
+    b_after2 = next(t for t in ab2["tickets"] if t["id"] == str(b.id))
+    st_after2 = datetime.fromisoformat(ab2["server_time"])
+    # A now takes 10 (base) + 20 (delay) = 30 min total; NOT 40
+    assert datetime.fromisoformat(b_after2["estimatedAt"]) == st_after2 + timedelta(
+        minutes=30
+    )
+    a_after2 = next(t for t in ab2["tickets"] if t["id"] == str(a.id))
+    assert a_after2["delayMinutes"] == 20
+
+
+def test_patch_ticket_delay_doctor_owner_can_delay(
+    client: TestClient, db_session: Session, demo_tokens: dict[str, dict[str, str]]
+) -> None:
+    day = _create_day(db_session, status="OUVERTE", day_date=_free_date(db_session))
+    _, doctor, specialty, patient = _get_demo(db_session)
+    ticket = _add_ticket(
+        db_session,
+        day_id=day.id,
+        sequence=2401,
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        specialty_id=specialty.id,
+        status="EN_CONSULTATION",
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket.id}/delay",
+        headers=demo_tokens["DOCTOR"],  # owner
+        json={"delay_minutes": 15},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ticket"]["delayMinutes"] == 15
+    assert body["ticket"]["status"] == "EN_CONSULTATION"
