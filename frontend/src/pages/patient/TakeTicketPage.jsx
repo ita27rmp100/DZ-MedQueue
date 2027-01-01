@@ -163,7 +163,11 @@ export function TakeTicketPage() {
           <Card>
             <CardHeader title={t('patient.stepReason')} />
             <CardBody>
-              <ConsultationReasonPicker value={reasonKey} onChange={setReasonKey} />
+              <ConsultationReasonPicker
+                value={reasonKey}
+                onChange={setReasonKey}
+                includeEmergency={false}
+              />
               {selectedReason.priority ? (
                 <p className="mt-3 text-xs text-clinical-red">{t('patient.priorityNote')}</p>
               ) : null}

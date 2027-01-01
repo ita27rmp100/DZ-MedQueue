@@ -31,16 +31,18 @@ function SimulationMenu() {
   const handleDelay = async () => {
     close();
     const target = tickets.find(
-      (ticket) =>
-        ticket.status === TICKET_STATUS.EN_ATTENTE &&
-        !ticket.isEmergency &&
-        (ticket.delayMinutes ?? 0) === 0,
+      (ticket) => ticket.status === TICKET_STATUS.EN_ATTENTE && !ticket.isEmergency,
     );
     if (!target) {
       notify(t('errors.conflict'), 'info');
       return;
     }
-    await execute(() => setTicketDelay(target.id, 10), t('secretary.delaySuccess'));
+    const nextDelay = Math.min(120, (target.delayMinutes ?? 0) + 10);
+    if (nextDelay === (target.delayMinutes ?? 0)) {
+      notify(t('errors.conflict'), 'info');
+      return;
+    }
+    await execute(() => setTicketDelay(target.id, nextDelay), t('secretary.delaySuccess'));
   };
 
   const handleColdStart = () => {

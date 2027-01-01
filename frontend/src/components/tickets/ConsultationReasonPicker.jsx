@@ -3,12 +3,16 @@ import { REASON_LIST } from '../../utils/constants.js';
 import { formatDuration } from '../../utils/format.js';
 import { useI18n } from '../../hooks/useI18n.js';
 
-export function ConsultationReasonPicker({ value, onChange }) {
+export function ConsultationReasonPicker({ value, onChange, includeEmergency = false }) {
   const { t } = useI18n();
+  const reasons = REASON_LIST.filter((reason) => includeEmergency || reason.key !== 'URGENCE');
 
   return (
-    <div className="grid gap-2.5 sm:grid-cols-3" role="radiogroup">
-      {REASON_LIST.map((reason) => {
+    <div
+      className={`grid gap-2.5 ${reasons.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}
+      role="radiogroup"
+    >
+      {reasons.map((reason) => {
         const selected = value === reason.key;
         return (
           <button
