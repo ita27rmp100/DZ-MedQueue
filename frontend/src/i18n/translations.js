@@ -258,8 +258,10 @@ export const translations = {
       transition: 'Transition de statut interdite par la machine à états.',
       dayNotOpen: 'Aucune journée de consultation ouverte.',
       ticketAlreadyActive: 'Ce patient a déjà un ticket actif pour cette journée.',
-      consultationInProgress: 'Une consultation est déjà en cours. Terminez-la avant de continuer.',
-      dayHasConsultationInProgress: 'Impossible de clôturer la journée : une consultation est en cours.',
+      consultationInProgress:
+        'Une consultation est déjà en cours. Terminez-la avant de continuer.',
+      dayHasConsultationInProgress:
+        'Impossible de clôturer la journée : une consultation est en cours.',
       ticketNotDelayable: 'Ce ticket ne peut plus être retardé dans son état actuel.',
       emailAlreadyExists: 'Un compte existe déjà avec cette adresse e-mail.',
     },

@@ -26,7 +26,9 @@ test('maps known 409 conflict codes to dedicated translation keys', () => {
 });
 
 test('maps transition conflict details to transition message', () => {
-  const err = normalizeError(axiosError(409, 'Invalid ticket state transition: EN_ATTENTE -> TERMINE'));
+  const err = normalizeError(
+    axiosError(409, 'Invalid ticket state transition: EN_ATTENTE -> TERMINE'),
+  );
   assert.equal(err.code, 'TICKET_TRANSITION_INVALID');
   assert.equal(errorToTranslationKey(err), 'errors.transition');
 });
