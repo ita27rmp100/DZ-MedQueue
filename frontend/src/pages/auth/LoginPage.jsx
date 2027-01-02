@@ -49,8 +49,6 @@ export function LoginPage() {
             ))}
           </div>
         </div>
-
-        <p className="text-[11px] text-white/45">{t('auth.roleAccessNote')}</p>
       </div>
 
       {/* Form panel */}
@@ -82,8 +80,6 @@ export function LoginPage() {
             </Link>
           </p>
         </div>
-
-        <p className="text-center text-[11px] text-ink-subtle">{t('auth.roleAccessNote')}</p>
       </div>
     </div>
   );
