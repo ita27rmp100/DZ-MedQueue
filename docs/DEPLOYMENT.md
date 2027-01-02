@@ -94,3 +94,34 @@ Le fichier `frontend/vercel.json` renvoie toutes les adresses vers `index.html` 
 - Render met le service en veille après environ 15 minutes sans requête. Avant une démonstration, ouvrir `/health` quelques minutes à l'avance.
 - Le système de fichiers de Render est éphémère : aucun fichier envoyé par les utilisateurs n'est stocké.
 - Supabase suspend les projets gratuits inactifs pendant une longue période. Ouvrir l'application avant la soutenance pour vérifier que la base répond.
+
+## 7. Création d'un compte staff (DOCTOR / SECRETARY)
+
+Le script `backend/scripts/create_staff.py` crée un compte `DOCTOR` ou `SECRETARY` depuis le terminal. Il n'existe **aucun endpoint HTTP** pour cette opération (et `/auth/register` reste réservé aux patients).
+
+**Important — base cible** : le script écrit dans la base désignée par `DATABASE_URL` (chargée depuis `backend/.env` ou l'environnement). Vérifiez cette valeur avant d'utiliser `--apply`, surtout si vous pointez vers une base de production.
+
+```bash
+cd backend
+source .venv/bin/activate
+
+# Vérifier quelle base sera ciblée (ne pas afficher/coller la valeur dans un canal public)
+# -> confirmer que DATABASE_URL correspond bien à la base voulue avant --apply
+
+# Simulation (par défaut) : aucune écriture, aucun mot de passe demandé.
+# Affiche les médecins sans compte (DOCTOR) ou le rôle choisi (SECRETARY) puis rappelle --apply.
+python -m scripts.create_staff --role DOCTOR
+python -m scripts.create_staff --role SECRETARY
+
+# Création réelle (écrit dans la base DATABASE_URL) :
+python -m scripts.create_staff --role DOCTOR --apply
+python -m scripts.create_staff --role SECRETARY --apply
+```
+
+Règles du script :
+- **DOCTOR** : liste les médecins sans compte utilisateur et demande d'en choisir un (numéro). Refuse un médecin inconnu ou déjà lié à un compte.
+- **SECRETARY** : aucun `doctor_id` ; le nom complet est demandé.
+- **Email** : normalisé (minuscules, sans espaces) et refusé s'il est invalide ou déjà utilisé.
+- **Mot de passe** : saisi de façon interactive (`getpass`, jamais en argument ni affiché), confirmé, minimum 6 caractères et maximum 72 octets UTF-8, puis haché (bcrypt) avant enregistrement.
+- **Production** : `--apply` est refusé en production (ou sur Render) sauf si `--apply --allow-production` est fourni explicitement (même protection que `scripts/seed.py`). Le `--dry-run` ne fait jamais d'écriture.
+- **Aucun nouveau rôle, aucune migration, aucune route.**
