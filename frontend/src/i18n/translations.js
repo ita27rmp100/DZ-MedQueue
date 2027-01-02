@@ -97,12 +97,8 @@ export const translations = {
       confirmPassword: 'Confirmer le mot de passe',
       registerButton: 'Créer mon compte',
       alreadyAccount: 'Déjà un compte ?',
-      demoAccounts: 'Comptes de démonstration',
-      demoHint: 'Cliquez sur un rôle pour préremplir les identifiants.',
       invalidCredentials: 'Identifiants incorrects.',
       passwordMismatch: 'Les mots de passe ne correspondent pas.',
-      roleAccessNote:
-        'Authentification simulée côté client. Un jeton JWT sera délivré par FastAPI en production.',
     },
     status: {
       EN_ATTENTE: 'En attente',
@@ -369,11 +365,8 @@ export const translations = {
       confirmPassword: 'تأكيد كلمة المرور',
       registerButton: 'إنشاء حسابي',
       alreadyAccount: 'لديك حساب بالفعل؟',
-      demoAccounts: 'حسابات العرض التجريبي',
-      demoHint: 'اضغط على دور لتعبئة بيانات الدخول تلقائياً.',
       invalidCredentials: 'بيانات الدخول غير صحيحة.',
       passwordMismatch: 'كلمتا المرور غير متطابقتين.',
-      roleAccessNote: 'مصادقة محاكاة في الواجهة. سيُصدر الخادم رمز JWT في بيئة الإنتاج.',
     },
     status: {
       EN_ATTENTE: 'في الانتظار',

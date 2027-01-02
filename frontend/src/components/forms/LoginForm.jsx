@@ -1,37 +1,13 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Stethoscope, UserRound, Users } from 'lucide-react';
-import { ROLE_HOME, ROLES } from '../../utils/constants.js';
+import { ArrowRight } from 'lucide-react';
+import { ROLE_HOME } from '../../utils/constants.js';
 import { errorToTranslationKey } from '../../utils/errors.js';
 import { useAuthStore } from '../../store/authStore.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { useToast } from '../../hooks/useToast.js';
 import { Button } from '../common/Button.jsx';
 import { Field, PasswordInput, TextInput } from '../common/Field.jsx';
-
-const DEMO_ACCOUNTS = [
-  {
-    role: ROLES.PATIENT,
-    Icon: UserRound,
-    labelKey: 'nav.rolePatient',
-    email: 'patient@medqueue.dz',
-    password: 'patient123',
-  },
-  {
-    role: ROLES.SECRETARY,
-    Icon: Users,
-    labelKey: 'nav.roleSecretary',
-    email: 'secretariat@medqueue.dz',
-    password: 'secretariat123',
-  },
-  {
-    role: ROLES.DOCTOR,
-    Icon: Stethoscope,
-    labelKey: 'nav.roleDoctor',
-    email: 'docteur@medqueue.dz',
-    password: 'docteur123',
-  },
-];
 
 export function LoginForm() {
   const { t } = useI18n();
@@ -96,31 +72,6 @@ export function LoginForm() {
       >
         {t('auth.loginButton')}
       </Button>
-
-      <div className="border-t border-line pt-4">
-        <p className="text-xs font-semibold text-navy-900">{t('auth.demoAccounts')}</p>
-        <p className="mt-0.5 text-[11px] text-ink-subtle">{t('auth.demoHint')}</p>
-        <div className="mt-3 grid gap-2">
-          {DEMO_ACCOUNTS.map((account) => (
-            <button
-              key={account.role}
-              type="button"
-              onClick={() => {
-                setEmail(account.email);
-                setPassword(account.password);
-                setValidationError('');
-              }}
-              className="flex items-center gap-2.5 rounded-md border border-line bg-canvas/50 px-3 py-2 text-start transition-colors hover:border-teal-600/50 hover:bg-teal-50/40"
-            >
-              <account.Icon className="h-4 w-4 text-teal-700" />
-              <span className="flex-1 text-xs font-medium text-navy-900">
-                {t(account.labelKey)}
-              </span>
-              <span className="font-mono text-[11px] text-ink-subtle">{account.email}</span>
-            </button>
-          ))}
-        </div>
-      </div>
     </form>
   );
 }
